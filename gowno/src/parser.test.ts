@@ -25,7 +25,7 @@ describe('computeStats', () => {
       makeEnrichedMatch({ id: 'CVE-1', severity: 'Critical' }),
       makeEnrichedMatch({ id: 'CVE-2', severity: 'High' }),
       makeEnrichedMatch({ id: 'CVE-3', severity: 'High' }),
-      makeEnrichedMatch({ id: 'CVE-4', severity: 'Medium', fixState: '' }),
+      makeEnrichedMatch({ id: 'CVE-4', severity: 'Medium', fixState: 'not-fixed' }),
     ]
     const stats = computeStats(matches)
     expect(stats.totalMatches).toBe(4)
@@ -99,8 +99,8 @@ describe('computeActions', () => {
 
   it('groups unfixable matches separately with null fixVersion', () => {
     const matches = [
-      makeEnrichedMatch({ id: 'CVE-1', packageName: 'linux-kernel', fixState: '', severity: 'High' }),
-      makeEnrichedMatch({ id: 'CVE-2', packageName: 'linux-kernel', fixState: '', severity: 'Medium' }),
+      makeEnrichedMatch({ id: 'CVE-1', packageName: 'linux-kernel', fixState: 'not-fixed', severity: 'High' }),
+      makeEnrichedMatch({ id: 'CVE-2', packageName: 'linux-kernel', fixState: 'not-fixed', severity: 'Medium' }),
     ]
     const actions = computeActions(matches, new Map())
     expect(actions).toHaveLength(1)
