@@ -1,0 +1,15 @@
+# Environment
+.env
+
+# Trino config with credentials
+infra/trino-config/catalog/ami_lake.properties
+
+# Go
+/worker/worker
+
+# OS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
