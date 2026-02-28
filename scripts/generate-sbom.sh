@@ -4,12 +4,12 @@ set -euo pipefail
 # Generates a CycloneDX SBOM of the filesystem and uploads to S3.
 
 echo "Installing Syft..."
-curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin
+curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sudo sh -s -- -b /usr/local/bin
 
 echo "Generating SBOM for build ${BUILD_ID}..."
-syft / -o cyclonedx-json --quiet > /tmp/sbom.cdx.json
+sudo syft / -o cyclonedx-json --quiet > /tmp/sbom.cdx.json
 
-echo "Uploading SBOM to s3://${SBOM_BUCKET}/${BUILD_ID}/sbom.cdx.json..."
-aws s3 cp /tmp/sbom.cdx.json "s3://${SBOM_BUCKET}/${BUILD_ID}/sbom.cdx.json"
+echo "Computing SHA256 checksum..."
+sha256sum /tmp/sbom.cdx.json | awk '{print $1}' > /tmp/sbom.cdx.json.sha256
 
-echo "SBOM generation complete."
+echo "SBOM generation complete. Files at /tmp/sbom.cdx.json{,.sha256} (will be downloaded by worker)."

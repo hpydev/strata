@@ -1,5 +1,5 @@
 CREATE SCHEMA IF NOT EXISTS ami_lake.pipeline
-WITH (location = 's3://ami-pipeline-poc-sboms/lake/');
+WITH (location = 's3://hpydev-ami-pipeline-poc-sboms/lake/');
 
 CREATE TABLE IF NOT EXISTS ami_lake.pipeline.image_vuln_snapshot (
   snapshot_id     VARCHAR,
@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS ami_lake.pipeline.image_vuln_snapshot (
 )
 WITH (
   format = 'PARQUET',
-  external_location = 's3://ami-pipeline-poc-sboms/lake/image_vuln_snapshot/',
+  external_location = 's3://hpydev-ami-pipeline-poc-sboms/lake/image_vuln_snapshot/',
   partitioned_by = ARRAY['severity']
 );
 
@@ -33,5 +33,5 @@ CREATE TABLE IF NOT EXISTS ami_lake.pipeline.image_lifecycle_event (
 )
 WITH (
   format = 'PARQUET',
-  external_location = 's3://ami-pipeline-poc-sboms/lake/image_lifecycle_event/'
+  external_location = 's3://hpydev-ami-pipeline-poc-sboms/lake/image_lifecycle_event/'
 );

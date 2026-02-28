@@ -2,7 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"go.temporal.io/sdk/activity"
@@ -52,11 +56,19 @@ func (a *Activities) BuildAMI(ctx context.Context, input BuildAMIInput) (BuildAM
 		gitSha = []byte("unknown")
 	}
 
+	// Ensure Packer plugins are installed
+	initCmd := exec.CommandContext(ctx, "packer", "init", "packer/al2023.pkr.hcl")
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		return BuildAMIOutput{}, fmt.Errorf("packer init failed: %s: %w", string(out), err)
+	}
+
 	cmd := exec.CommandContext(ctx, "packer", "build",
 		"-var", fmt.Sprintf("build_id=%s", input.BuildID),
 		"-var", fmt.Sprintf("git_sha=%s", strings.TrimSpace(string(gitSha))),
 		"-var", fmt.Sprintf("sbom_bucket=%s", a.Config.SBOMBucket),
 		"-var", fmt.Sprintf("aws_region=%s", a.Config.AWSRegion),
+		"-var", fmt.Sprintf("aws_access_key=%s", os.Getenv("AWS_ACCESS_KEY_ID")),
+		"-var", fmt.Sprintf("aws_secret_key=%s", os.Getenv("AWS_SECRET_ACCESS_KEY")),
 		"-machine-readable",
 		"packer/al2023.pkr.hcl",
 	)
@@ -66,17 +78,26 @@ func (a *Activities) BuildAMI(ctx context.Context, input BuildAMIInput) (BuildAM
 	if err != nil {
 		return BuildAMIOutput{}, fmt.Errorf("creating stdout pipe: %w", err)
 	}
-	cmd.Stderr = cmd.Stdout
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		return BuildAMIOutput{}, fmt.Errorf("starting packer: %w", err)
 	}
 
 	var amiID string
+	var lastLines []string
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
 		line := scanner.Text()
+		logger.Info("packer", "output", truncate(line, 200))
 		activity.RecordHeartbeat(ctx, fmt.Sprintf("Packer: %s", truncate(line, 80)))
+
+		// Keep last 20 lines for error context
+		lastLines = append(lastLines, line)
+		if len(lastLines) > 20 {
+			lastLines = lastLines[1:]
+		}
 
 		// Extract AMI ID from Packer machine-readable output
 		if strings.Contains(line, "artifact,0,id") {
@@ -88,8 +109,11 @@ func (a *Activities) BuildAMI(ctx context.Context, input BuildAMIInput) (BuildAM
 	}
 
 	if err := cmd.Wait(); err != nil {
+		tail := strings.Join(lastLines, "\n")
+		stderr := stderrBuf.String()
 		return BuildAMIOutput{}, temporal.NewApplicationError(
-			fmt.Sprintf("Packer build failed: %v", err), "PackerBuildFailed", err)
+			fmt.Sprintf("Packer build failed: %v\nStderr: %s\nLast output:\n%s", err, truncate(stderr, 500), truncate(tail, 1000)),
+			"PackerBuildFailed", err)
 	}
 
 	if amiID == "" {
@@ -98,8 +122,52 @@ func (a *Activities) BuildAMI(ctx context.Context, input BuildAMIInput) (BuildAM
 	}
 
 	buildDate := time.Now().UTC().Format("2006-01-02")
-	sbomS3URI := fmt.Sprintf("s3://%s/%s/sbom.cdx.json", a.Config.SBOMBucket, input.BuildID)
 	logger.Info("Packer build complete", "ami_id", amiID)
+
+	// Upload SBOM to S3 with integrity verification:
+	// 1. Read checksum produced on the EC2 instance
+	// 2. Verify downloaded SBOM matches (detects tampering in transit)
+	// 3. Upload to S3 with ChecksumSHA256 (S3 verifies on receipt)
+	sbomLocal := fmt.Sprintf("sbom-%s.cdx.json", input.BuildID)
+	checksumLocal := sbomLocal + ".sha256"
+	defer os.Remove(sbomLocal)
+	defer os.Remove(checksumLocal)
+
+	expectedHash, err := os.ReadFile(checksumLocal)
+	if err != nil {
+		return BuildAMIOutput{}, fmt.Errorf("reading SBOM checksum file: %w", err)
+	}
+
+	sbomData, err := os.ReadFile(sbomLocal)
+	if err != nil {
+		return BuildAMIOutput{}, fmt.Errorf("reading downloaded SBOM: %w", err)
+	}
+
+	actualHash := sha256.Sum256(sbomData)
+	actualHashHex := fmt.Sprintf("%x", actualHash)
+	if actualHashHex != strings.TrimSpace(string(expectedHash)) {
+		return BuildAMIOutput{}, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("SBOM integrity check failed: expected %s, got %s", strings.TrimSpace(string(expectedHash)), actualHashHex),
+			"SBOMIntegrityFailed", nil)
+	}
+	logger.Info("SBOM integrity verified", "sha256", actualHashHex)
+
+	// Upload with S3 checksum verification — S3 rejects if content doesn't match
+	sbomKey := fmt.Sprintf("%s/sbom.cdx.json", input.BuildID)
+	checksumB64 := base64.StdEncoding.EncodeToString(actualHash[:])
+	_, err = a.S3Client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:            aws.String(a.Config.SBOMBucket),
+		Key:               aws.String(sbomKey),
+		Body:              bytes.NewReader(sbomData),
+		ChecksumAlgorithm: s3types.ChecksumAlgorithmSha256,
+		ChecksumSHA256:    aws.String(checksumB64),
+	})
+	if err != nil {
+		return BuildAMIOutput{}, fmt.Errorf("uploading SBOM to S3: %w", err)
+	}
+
+	sbomS3URI := fmt.Sprintf("s3://%s/%s", a.Config.SBOMBucket, sbomKey)
+	logger.Info("SBOM uploaded with integrity checksum", "uri", sbomS3URI)
 
 	return BuildAMIOutput{
 		AMIID:     amiID,
@@ -303,18 +371,24 @@ func (a *Activities) WriteMetadata(ctx context.Context, input WriteMetadataInput
 
 	logger.Info("Metadata written", "status", status, "vulns", len(vulnRows))
 
-	// Gate failure: deregister AMI and fail workflow
+	// Gate failure: tag AMI with failure details for forensics, then fail workflow
 	if !gate.Passed {
-		_, err := a.EC2Client.DeregisterImage(ctx, &ec2.DeregisterImageInput{
-			ImageId: aws.String(input.AMIID),
+		_, err := a.EC2Client.CreateTags(ctx, &ec2.CreateTagsInput{
+			Resources: []string{input.AMIID},
+			Tags: []ec2types.Tag{
+				{Key: aws.String("pipeline:status"), Value: aws.String("gate_failed")},
+				{Key: aws.String("pipeline:blocking-cves"), Value: aws.String(fmt.Sprintf("%d", len(gate.Blocking)))},
+				{Key: aws.String("pipeline:cve-critical"), Value: aws.String(fmt.Sprintf("%d", gate.Counts.Critical))},
+				{Key: aws.String("pipeline:cve-high"), Value: aws.String(fmt.Sprintf("%d", gate.Counts.High))},
+			},
 		})
 		if err != nil {
-			logger.Warn("Failed to deregister AMI", "ami_id", input.AMIID, "error", err)
-		} else {
-			logger.Warn("Gate failed — AMI deregistered", "ami_id", input.AMIID)
+			logger.Warn("Failed to tag AMI with gate results", "ami_id", input.AMIID, "error", err)
 		}
+		logger.Warn("Gate failed — AMI retained for forensics", "ami_id", input.AMIID,
+			"blocking", len(gate.Blocking))
 		return temporal.NewNonRetryableApplicationError(
-			fmt.Sprintf("Quality gate failed. %d blocking CVEs. AMI deregistered.", len(gate.Blocking)),
+			fmt.Sprintf("Quality gate failed. %d blocking CVEs. AMI %s retained for forensics.", len(gate.Blocking), input.AMIID),
 			"GateFailed", nil)
 	}
 

@@ -28,8 +28,20 @@ variable "aws_region" {
   default = "us-east-1"
 }
 
+variable "aws_access_key" {
+  type      = string
+  sensitive = true
+}
+
+variable "aws_secret_key" {
+  type      = string
+  sensitive = true
+}
+
 source "amazon-ebs" "al2023" {
-  region = var.aws_region
+  access_key = var.aws_access_key
+  secret_key = var.aws_secret_key
+  region     = var.aws_region
   source_ami_filter {
     filters = {
       name                = "al2023-ami-2023*-x86_64"
@@ -56,15 +68,26 @@ build {
   sources = ["source.amazon-ebs.al2023"]
 
   provisioner "ansible" {
-    playbook_file   = "../ansible/harden.yml"
+    playbook_file   = "ansible/harden.yml"
     extra_arguments = ["--extra-vars", "build_id=${var.build_id}"]
   }
 
   provisioner "shell" {
     environment_vars = [
-      "BUILD_ID=${var.build_id}",
-      "SBOM_BUCKET=${var.sbom_bucket}"
+      "BUILD_ID=${var.build_id}"
     ]
-    script = "../scripts/generate-sbom.sh"
+    script = "scripts/generate-sbom.sh"
+  }
+
+  provisioner "file" {
+    source      = "/tmp/sbom.cdx.json"
+    destination = "sbom-${var.build_id}.cdx.json"
+    direction   = "download"
+  }
+
+  provisioner "file" {
+    source      = "/tmp/sbom.cdx.json.sha256"
+    destination = "sbom-${var.build_id}.cdx.json.sha256"
+    direction   = "download"
   }
 }
