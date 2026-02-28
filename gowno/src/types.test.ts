@@ -1,10 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type {
-  GrypeResults, GrypeMatch, Vulnerability, Artifact, Fix, CVSS, EPSS,
-  CWE, MatchDetail, RelatedVulnerability, Exception, RemediationAction,
-  DashboardStats, SbomDocument, SbomComponent, SbomDependency,
-  PackageContext, EnrichedMatch,
-} from './types'
+import type { GrypeMatch, SbomComponent, Exception } from './types'
 
 describe('types', () => {
   it('GrypeMatch satisfies shape', () => {
