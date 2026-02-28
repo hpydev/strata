@@ -69,7 +69,15 @@ describe('parseSbom', () => {
   })
 
   it('throws on missing bomFormat', () => {
-    expect(() => parseSbom(JSON.stringify({ components: [] }))).toThrow('bomFormat')
+    expect(() => parseSbom(JSON.stringify({ components: [], dependencies: [] }))).toThrow('bomFormat')
+  })
+
+  it('throws on missing components array', () => {
+    expect(() => parseSbom(JSON.stringify({ bomFormat: 'CycloneDX', dependencies: [] }))).toThrow('components')
+  })
+
+  it('throws on missing dependencies array', () => {
+    expect(() => parseSbom(JSON.stringify({ bomFormat: 'CycloneDX', components: [] }))).toThrow('dependencies')
   })
 })
 
@@ -158,5 +166,19 @@ describe('findRootPackage', () => {
     // Only urllib3 is vulnerable, not requests
     const vulnerablePurls = new Set(['pkg:pypi/urllib3@1.25.10'])
     expect(findRootPackage('pkg:pypi/urllib3@1.25.10', graph, vulnerablePurls)).toBe('pkg:pypi/urllib3@1.25.10')
+  })
+
+  it('handles circular dependencies without infinite recursion', () => {
+    const sbom = makeSbom({
+      dependencies: [
+        { ref: 'pkg:pypi/requests@2.25.1?id=1', dependsOn: ['pkg:pypi/urllib3@1.25.10?id=2'] },
+        { ref: 'pkg:pypi/urllib3@1.25.10?id=2', dependsOn: ['pkg:pypi/requests@2.25.1?id=1'] },
+      ],
+    })
+    const graph = buildDepGraph(sbom)
+    const vulnerablePurls = new Set(['pkg:pypi/requests@2.25.1', 'pkg:pypi/urllib3@1.25.10'])
+    // Should terminate without stack overflow, returning one of the cycle members
+    const root = findRootPackage('pkg:pypi/urllib3@1.25.10', graph, vulnerablePurls)
+    expect(vulnerablePurls.has(root)).toBe(true)
   })
 })

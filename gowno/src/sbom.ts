@@ -15,6 +15,12 @@ export function parseSbom(jsonString: string): SbomDocument {
   if (!data.bomFormat) {
     throw new Error('Invalid SBOM: missing bomFormat field')
   }
+  if (!Array.isArray(data.components)) {
+    throw new Error('Invalid SBOM: missing components array')
+  }
+  if (!Array.isArray(data.dependencies)) {
+    throw new Error('Invalid SBOM: missing dependencies array')
+  }
   return data as SbomDocument
 }
 
@@ -91,13 +97,17 @@ export function enrichMatch(match: GrypeMatch, graph: DepGraph): EnrichedMatch {
   return { ...match, packageContext: context }
 }
 
-export function findRootPackage(purl: string, graph: DepGraph, vulnerablePurls: Set<string>): string {
+export function findRootPackage(
+  purl: string, graph: DepGraph, vulnerablePurls: Set<string>,
+  visited: Set<string> = new Set(),
+): string {
+  visited.add(purl)
   const parents = graph.dependedOnBy.get(purl) ?? []
   // Find a parent that is itself vulnerable — that's the root we roll up into
   for (const parent of parents) {
-    if (vulnerablePurls.has(parent)) {
+    if (vulnerablePurls.has(parent) && !visited.has(parent)) {
       // Recurse: the parent might also have a vulnerable parent
-      return findRootPackage(parent, graph, vulnerablePurls)
+      return findRootPackage(parent, graph, vulnerablePurls, visited)
     }
   }
   // No vulnerable parent found — this package is its own root
