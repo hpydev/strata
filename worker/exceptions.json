@@ -1,0 +1,9 @@
+{
+  "exceptions": [
+    {
+      "cve_id": "CVE-2024-0000",
+      "reason": "Example exception — no real CVE, placeholder for POC testing",
+      "expires": "2099-12-31"
+    }
+  ]
+}

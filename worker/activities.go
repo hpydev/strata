@@ -1,0 +1,389 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
+)
+
+// Activities holds shared clients used across activity implementations.
+type Activities struct {
+	S3Client  *s3.Client
+	EC2Client *ec2.Client
+	Config    Config
+}
+
+// NewActivities creates a new Activities instance with initialized AWS clients.
+func NewActivities(ctx context.Context, cfg Config) (*Activities, error) {
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.AWSRegion))
+	if err != nil {
+		return nil, fmt.Errorf("loading AWS config: %w", err)
+	}
+	return &Activities{
+		S3Client:  s3.NewFromConfig(awsCfg),
+		EC2Client: ec2.NewFromConfig(awsCfg),
+		Config:    cfg,
+	}, nil
+}
+
+// BuildAMI runs Packer to build the AMI. Heartbeats every line of output
+// so Temporal knows the activity is alive during the long build.
+func (a *Activities) BuildAMI(ctx context.Context, input BuildAMIInput) (BuildAMIOutput, error) {
+	logger := activity.GetLogger(ctx)
+
+	gitSha, err := exec.CommandContext(ctx, "git", "rev-parse", "HEAD").Output()
+	if err != nil {
+		// Non-fatal: use "unknown" if not in a git repo
+		gitSha = []byte("unknown")
+	}
+
+	cmd := exec.CommandContext(ctx, "packer", "build",
+		"-var", fmt.Sprintf("build_id=%s", input.BuildID),
+		"-var", fmt.Sprintf("git_sha=%s", strings.TrimSpace(string(gitSha))),
+		"-var", fmt.Sprintf("sbom_bucket=%s", a.Config.SBOMBucket),
+		"-var", fmt.Sprintf("aws_region=%s", a.Config.AWSRegion),
+		"-machine-readable",
+		"packer/al2023.pkr.hcl",
+	)
+	cmd.Env = append(os.Environ(), "PACKER_LOG=0")
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return BuildAMIOutput{}, fmt.Errorf("creating stdout pipe: %w", err)
+	}
+	cmd.Stderr = cmd.Stdout
+
+	if err := cmd.Start(); err != nil {
+		return BuildAMIOutput{}, fmt.Errorf("starting packer: %w", err)
+	}
+
+	var amiID string
+	scanner := bufio.NewScanner(stdout)
+	for scanner.Scan() {
+		line := scanner.Text()
+		activity.RecordHeartbeat(ctx, fmt.Sprintf("Packer: %s", truncate(line, 80)))
+
+		// Extract AMI ID from Packer machine-readable output
+		if strings.Contains(line, "artifact,0,id") {
+			parts := strings.Split(line, ",")
+			if len(parts) >= 5 {
+				amiID = strings.TrimSpace(strings.Split(parts[4], ":")[len(strings.Split(parts[4], ":"))-1])
+			}
+		}
+	}
+
+	if err := cmd.Wait(); err != nil {
+		return BuildAMIOutput{}, temporal.NewApplicationError(
+			fmt.Sprintf("Packer build failed: %v", err), "PackerBuildFailed", err)
+	}
+
+	if amiID == "" {
+		return BuildAMIOutput{}, temporal.NewNonRetryableApplicationError(
+			"could not extract AMI ID from Packer output", "NoAMIID", nil)
+	}
+
+	buildDate := time.Now().UTC().Format("2006-01-02")
+	sbomS3URI := fmt.Sprintf("s3://%s/%s/sbom.cdx.json", a.Config.SBOMBucket, input.BuildID)
+	logger.Info("Packer build complete", "ami_id", amiID)
+
+	return BuildAMIOutput{
+		AMIID:     amiID,
+		BuildDate: buildDate,
+		SBOMS3URI: sbomS3URI,
+	}, nil
+}
+
+// ScanSBOM downloads the SBOM from S3, runs Grype, and returns structured findings.
+func (a *Activities) ScanSBOM(ctx context.Context, input ScanSBOMInput) (ScanSBOMOutput, error) {
+	logger := activity.GetLogger(ctx)
+	sbomLocal := "/tmp/sbom.cdx.json"
+	sbomKey := fmt.Sprintf("%s/sbom.cdx.json", input.BuildID)
+
+	logger.Info("Downloading SBOM", "build_id", input.BuildID)
+	resp, err := a.S3Client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(a.Config.SBOMBucket),
+		Key:    aws.String(sbomKey),
+	})
+	if err != nil {
+		return ScanSBOMOutput{}, fmt.Errorf("downloading SBOM from S3: %w", err)
+	}
+	defer resp.Body.Close()
+
+	f, err := os.Create(sbomLocal)
+	if err != nil {
+		return ScanSBOMOutput{}, fmt.Errorf("creating local SBOM file: %w", err)
+	}
+	if _, err := f.ReadFrom(resp.Body); err != nil {
+		f.Close()
+		return ScanSBOMOutput{}, fmt.Errorf("writing SBOM to disk: %w", err)
+	}
+	f.Close()
+
+	activity.RecordHeartbeat(ctx, "Running Grype scan...")
+	cmd := exec.CommandContext(ctx, "grype", fmt.Sprintf("sbom:%s", sbomLocal),
+		"-o", "json", "--quiet")
+	grypeOutput, err := cmd.Output()
+	if err != nil {
+		return ScanSBOMOutput{}, temporal.NewApplicationError(
+			fmt.Sprintf("Grype scan failed: %v", err), "GrypeScanFailed", err)
+	}
+
+	// Upload raw results to S3
+	resultsKey := fmt.Sprintf("%s/grype-results.json", input.BuildID)
+	_, err = a.S3Client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(a.Config.SBOMBucket),
+		Key:    aws.String(resultsKey),
+		Body:   strings.NewReader(string(grypeOutput)),
+	})
+	if err != nil {
+		return ScanSBOMOutput{}, fmt.Errorf("uploading grype results to S3: %w", err)
+	}
+
+	// Parse Grype JSON output
+	var grypeResult struct {
+		Matches []struct {
+			Vulnerability struct {
+				ID       string `json:"id"`
+				Severity string `json:"severity"`
+				Fix      struct {
+					Versions []string `json:"versions"`
+				} `json:"fix"`
+			} `json:"vulnerability"`
+			Artifact struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"artifact"`
+		} `json:"matches"`
+	}
+	if err := json.Unmarshal(grypeOutput, &grypeResult); err != nil {
+		return ScanSBOMOutput{}, fmt.Errorf("parsing grype output: %w", err)
+	}
+
+	var findings []Finding
+	for _, match := range grypeResult.Matches {
+		fixedVersion := ""
+		hasFix := len(match.Vulnerability.Fix.Versions) > 0
+		if hasFix {
+			fixedVersion = match.Vulnerability.Fix.Versions[0]
+		}
+		findings = append(findings, Finding{
+			SnapshotID:     uuid.New().String(),
+			CVEID:          match.Vulnerability.ID,
+			Severity:       strings.ToUpper(match.Vulnerability.Severity),
+			PackageName:    match.Artifact.Name,
+			PackageVersion: match.Artifact.Version,
+			FixedVersion:   fixedVersion,
+			HasFix:         hasFix,
+			State:          "active",
+		})
+	}
+
+	logger.Info("Scan complete", "findings", len(findings))
+	return ScanSBOMOutput{Findings: findings}, nil
+}
+
+// EvaluateGate reads the exception list and evaluates the quality gate.
+func (a *Activities) EvaluateGate(ctx context.Context, input EvaluateGateInput) (GateResult, error) {
+	logger := activity.GetLogger(ctx)
+
+	data, err := os.ReadFile("worker/exceptions.json")
+	if err != nil {
+		return GateResult{}, fmt.Errorf("reading exceptions.json: %w", err)
+	}
+	var exceptionsFile ExceptionsFile
+	if err := json.Unmarshal(data, &exceptionsFile); err != nil {
+		return GateResult{}, fmt.Errorf("parsing exceptions.json: %w", err)
+	}
+
+	result := EvaluateFindings(input.Findings, exceptionsFile.Exceptions)
+	logger.Info("Gate evaluated",
+		"passed", result.Passed,
+		"blocking", len(result.Blocking),
+		"counts", result.Counts)
+
+	return result, nil
+}
+
+// WriteMetadata dual-writes to PostgreSQL (hot tier) and S3 Parquet (Trino tier).
+// On gate failure: deregisters the AMI and returns a non-retryable error.
+func (a *Activities) WriteMetadata(ctx context.Context, input WriteMetadataInput) error {
+	logger := activity.GetLogger(ctx)
+	gate := input.GateResult
+	status := "staged"
+	eventType := "gate_passed"
+	if !gate.Passed {
+		status = "gate_failed"
+		eventType = "gate_failed"
+	}
+	scanTS := time.Now().UTC()
+
+	// 1. PostgreSQL (hot tier)
+	conn, err := pgx.Connect(ctx, a.Config.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("connecting to PostgreSQL: %w", err)
+	}
+	defer conn.Close(ctx)
+
+	_, err = conn.Exec(ctx, `
+		INSERT INTO image_record
+			(build_id, os_family, ami_id, status, sbom_s3_uri,
+			 cve_critical, cve_high, cve_medium, cve_low)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (build_id) DO UPDATE SET
+			status=EXCLUDED.status, ami_id=EXCLUDED.ami_id,
+			cve_critical=EXCLUDED.cve_critical, cve_high=EXCLUDED.cve_high,
+			cve_medium=EXCLUDED.cve_medium, cve_low=EXCLUDED.cve_low`,
+		input.BuildID, input.OSFamily, input.AMIID, status, input.SBOMS3URI,
+		gate.Counts.Critical, gate.Counts.High, gate.Counts.Medium, gate.Counts.Low,
+	)
+	if err != nil {
+		return fmt.Errorf("inserting image_record: %w", err)
+	}
+
+	_, err = conn.Exec(ctx, `
+		INSERT INTO image_lifecycle_event_hot
+			(build_id, event_type, target_env, initiated_by)
+		VALUES ($1, $2, $3, $4)`,
+		input.BuildID, eventType, nil, "pipeline",
+	)
+	if err != nil {
+		return fmt.Errorf("inserting lifecycle event: %w", err)
+	}
+
+	// 2. S3 Parquet (Trino tier)
+	var vulnRows []VulnSnapshotRow
+	for _, f := range gate.Findings {
+		vulnRows = append(vulnRows, VulnSnapshotRow{
+			SnapshotID:     f.SnapshotID,
+			BuildID:        input.BuildID,
+			ScanTimestamp:  toMillis(scanTS),
+			Scanner:        "grype",
+			CVEID:          f.CVEID,
+			Severity:       f.Severity,
+			PackageName:    f.PackageName,
+			PackageVersion: f.PackageVersion,
+			FixedVersion:   f.FixedVersion,
+			State:          f.State,
+		})
+	}
+	if err := UploadVulnSnapshotParquet(ctx, a.S3Client, vulnRows, input.BuildID, a.Config.SBOMBucket); err != nil {
+		return fmt.Errorf("uploading vuln snapshot parquet: %w", err)
+	}
+
+	eventRow := LifecycleEventRow{
+		EventID:        uuid.New().String(),
+		BuildID:        input.BuildID,
+		Cloud:          "aws",
+		Region:         a.Config.AWSRegion,
+		EventType:      eventType,
+		EventTimestamp: toMillis(scanTS),
+		TargetEnv:      "",
+		TargetType:     "",
+		TargetID:       "",
+		InitiatedBy:    "pipeline",
+	}
+	if err := UploadLifecycleEventParquet(ctx, a.S3Client, eventRow, a.Config.SBOMBucket); err != nil {
+		return fmt.Errorf("uploading lifecycle event parquet: %w", err)
+	}
+
+	logger.Info("Metadata written", "status", status, "vulns", len(vulnRows))
+
+	// Gate failure: deregister AMI and fail workflow
+	if !gate.Passed {
+		_, err := a.EC2Client.DeregisterImage(ctx, &ec2.DeregisterImageInput{
+			ImageId: aws.String(input.AMIID),
+		})
+		if err != nil {
+			logger.Warn("Failed to deregister AMI", "ami_id", input.AMIID, "error", err)
+		} else {
+			logger.Warn("Gate failed — AMI deregistered", "ami_id", input.AMIID)
+		}
+		return temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("Quality gate failed. %d blocking CVEs. AMI deregistered.", len(gate.Blocking)),
+			"GateFailed", nil)
+	}
+
+	return nil
+}
+
+// UpdateKarpenter is stubbed for now — logs the intent but does not patch any NodeClass.
+// Real implementation requires an EKS cluster with Karpenter installed.
+func (a *Activities) UpdateKarpenter(ctx context.Context, input UpdateKarpenterInput) error {
+	logger := activity.GetLogger(ctx)
+
+	// Tag AMI as approved
+	_, err := a.EC2Client.CreateTags(ctx, &ec2.CreateTagsInput{
+		Resources: []string{input.AMIID},
+		Tags: []ec2types.Tag{
+			{Key: aws.String("pipeline:approved"), Value: aws.String("true")},
+			{Key: aws.String("pipeline:env"), Value: aws.String("nonprod")},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("tagging AMI as approved: %w", err)
+	}
+
+	// STUB: In production, this would:
+	// 1. aws eks update-kubeconfig --name <cluster> --region <region>
+	// 2. kubectl patch ec2nodeclass default --type=merge -p='...'
+	logger.Info("STUB: Karpenter NodeClass update skipped (no EKS cluster configured)",
+		"ami_id", input.AMIID, "build_date", input.BuildDate)
+
+	// Write promoted lifecycle event to both sinks
+	conn, err := pgx.Connect(ctx, a.Config.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("connecting to PostgreSQL: %w", err)
+	}
+	defer conn.Close(ctx)
+
+	_, err = conn.Exec(ctx, `
+		INSERT INTO image_lifecycle_event_hot
+			(build_id, event_type, target_env, target_type, target_id, initiated_by)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		input.BuildID, "promoted", "nonprod", "eks", a.Config.EKSClusterName, "pipeline",
+	)
+	if err != nil {
+		return fmt.Errorf("inserting promoted event: %w", err)
+	}
+
+	eventRow := LifecycleEventRow{
+		EventID:        uuid.New().String(),
+		BuildID:        input.BuildID,
+		Cloud:          "aws",
+		Region:         a.Config.AWSRegion,
+		EventType:      "promoted",
+		EventTimestamp: toMillis(time.Now().UTC()),
+		TargetEnv:      "nonprod",
+		TargetType:     "eks",
+		TargetID:       a.Config.EKSClusterName,
+		InitiatedBy:    "pipeline",
+	}
+	if err := UploadLifecycleEventParquet(ctx, a.S3Client, eventRow, a.Config.SBOMBucket); err != nil {
+		return fmt.Errorf("uploading promoted event parquet: %w", err)
+	}
+
+	logger.Info("AMI approved for nonprod", "ami_id", input.AMIID)
+	return nil
+}
+
+func truncate(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
+}
