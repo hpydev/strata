@@ -10,6 +10,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.8.0
 	github.com/parquet-go/parquet-go v0.28.0
+	github.com/stretchr/testify v1.11.1
 	go.temporal.io/sdk v1.40.0
 )
 
@@ -47,7 +48,6 @@ require (
 	github.com/pmezard/go-difflib v1.0.0 // indirect
 	github.com/robfig/cron v1.2.0 // indirect
 	github.com/stretchr/objx v0.5.2 // indirect
-	github.com/stretchr/testify v1.11.1 // indirect
 	github.com/twpayne/go-geom v1.6.1 // indirect
 	go.temporal.io/api v1.62.1 // indirect
 	golang.org/x/net v0.39.0 // indirect
