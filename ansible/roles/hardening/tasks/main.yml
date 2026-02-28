@@ -1,0 +1,28 @@
+---
+- name: Update all packages
+  ansible.builtin.dnf:
+    name: "*"
+    state: latest
+    update_only: true
+
+- name: Disable root SSH login
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^#?PermitRootLogin"
+    line: "PermitRootLogin no"
+
+- name: Ensure audit daemon is running
+  ansible.builtin.systemd:
+    name: auditd
+    state: started
+    enabled: true
+
+- name: Set file permissions on /etc/passwd
+  ansible.builtin.file:
+    path: /etc/passwd
+    mode: "0644"
+
+- name: Set file permissions on /etc/shadow
+  ansible.builtin.file:
+    path: /etc/shadow
+    mode: "0000"
