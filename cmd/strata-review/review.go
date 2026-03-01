@@ -15,6 +15,10 @@ var (
 	successStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("10"))
 	errorStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("9"))
 	dimStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	boxStyle     = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("12")).
+			Padding(0, 1)
 )
 
 // selectPendingReview shows a list of pending reviews and lets the user pick one.
@@ -26,9 +30,9 @@ func selectPendingReview(pending []PendingReview) (*PendingReview, error) {
 
 	var options []huh.Option[int]
 	for i, pr := range pending {
-		label := fmt.Sprintf("%s  |  %s  |  waiting %s",
+		label := fmt.Sprintf("%s  |  %d blocking CVEs  |  waiting %s",
 			pr.WorkflowID,
-			formatCounts(pr.GateResult),
+			pr.ReviewStatus.BlockingCVEs,
 			formatWaitTime(pr.ReviewStatus.WaitingSince),
 		)
 		options = append(options, huh.NewOption(label, i))
@@ -50,22 +54,28 @@ func selectPendingReview(pending []PendingReview) (*PendingReview, error) {
 	return &pending[selected], nil
 }
 
-// showSummary displays the review summary and optionally the CVE detail table.
-func showSummary(pr *PendingReview, enriched []EnrichedFinding) error {
+// showGateReportSummary displays the gate report summary.
+func showGateReportSummary(pr *PendingReview, report *GateReport) error {
 	fmt.Println()
-	fmt.Println(titleStyle.Render(fmt.Sprintf("─── AMI Pipeline Review: %s ───", pr.WorkflowID)))
+	fmt.Println(titleStyle.Render(fmt.Sprintf("--- AMI Pipeline Review: %s ---", pr.WorkflowID)))
 	fmt.Println()
-	fmt.Printf("  AMI:       %s\n", pr.BuildContext.AMIID)
-	fmt.Printf("  Build ID:  %s\n", pr.BuildContext.BuildID)
-	fmt.Printf("  Blocking:  %d CVEs (%s)\n", len(pr.GateResult.Blocking), formatCounts(pr.GateResult))
-	fmt.Printf("  Waiting:   %s\n", formatWaitTime(pr.ReviewStatus.WaitingSince))
+	fmt.Printf("  AMI:        %s\n", report.AMIID)
+	fmt.Printf("  Build ID:   %s\n", report.BuildID)
+	fmt.Printf("  Gate:       %s\n", gateStatusLabel(report.Passed))
+	fmt.Printf("  Severity:   %s\n", formatCountsFromReport(report.Counts))
+	fmt.Printf("  Packages:   %d total, %d blocking\n", len(report.Actions), countBlocking(report.Actions))
+	fmt.Printf("  Waiting:    %s\n", formatWaitTime(pr.ReviewStatus.WaitingSince))
+
+	if len(report.AppliedExceptions) > 0 {
+		fmt.Printf("  Exceptions: %d already applied\n", len(report.AppliedExceptions))
+	}
 	fmt.Println()
 
 	var viewDetails bool
 	form := huh.NewForm(
 		huh.NewGroup(
 			huh.NewConfirm().
-				Title("View blocking CVEs?").
+				Title("View package details?").
 				Value(&viewDetails),
 		),
 	)
@@ -74,61 +84,65 @@ func showSummary(pr *PendingReview, enriched []EnrichedFinding) error {
 	}
 
 	if viewDetails {
-		printCVETable(enriched)
+		printPackageActions(report.Actions)
 	}
 
 	return nil
 }
 
-// printCVETable prints a formatted table of enriched CVE findings.
-func printCVETable(enriched []EnrichedFinding) {
+// printPackageActions prints a formatted display of package actions.
+func printPackageActions(actions []PackageAction) {
 	fmt.Println()
-
-	// Header
-	header := fmt.Sprintf("  %-18s %-10s %-20s %-12s %-10s %-15s %s",
-		"CVE", "Severity", "Package", "Version", "Fix", "Installed via", "Location")
-	fmt.Println(lipgloss.NewStyle().Bold(true).Render(header))
-	fmt.Println(strings.Repeat("─", 110))
-
-	for _, ef := range enriched {
-		loc := ""
-		if len(ef.DiskLocations) > 0 {
-			loc = ef.DiskLocations[0]
-			if len(loc) > 30 {
-				loc = "..." + loc[len(loc)-27:]
-			}
+	for _, a := range actions {
+		if !a.Blocking {
+			continue // only show blocking packages in detail view
 		}
-		installedVia := ef.InstalledVia
-		if installedVia == "" {
-			installedVia = "-"
-		}
-		fix := ef.FixVersion
-		if fix == "" {
-			fix = "No fix"
-		}
-
-		sevStyle := lipgloss.NewStyle()
-		switch strings.ToUpper(ef.Severity) {
-		case "CRITICAL":
-			sevStyle = sevStyle.Foreground(lipgloss.Color("9"))
-		case "HIGH":
-			sevStyle = sevStyle.Foreground(lipgloss.Color("208"))
-		}
-
-		fmt.Printf("  %-18s %s %-20s %-12s %-10s %-15s %s\n",
-			ef.CVEID,
-			sevStyle.Render(fmt.Sprintf("%-10s", ef.Severity)),
-			truncateStr(ef.PackageName, 20),
-			truncateStr(ef.PackageVersion, 12),
-			truncateStr(fix, 10),
-			truncateStr(installedVia, 15),
-			loc,
-		)
+		printPackageCard(a)
 	}
+}
+
+// printPackageCard renders a single package action as a styled card.
+func printPackageCard(a PackageAction) {
+	var lines []string
+
+	lines = append(lines, fmt.Sprintf("Package: %s (%s)  v%s",
+		a.PackageName, a.PackageType, a.PackageVersion))
+
+	// Module summary line
+	var moduleParts []string
+	for _, m := range a.Modules {
+		moduleParts = append(moduleParts, fmt.Sprintf("%s %s (%d CVEs)",
+			m.Name, m.Version, len(m.CVEs)))
+	}
+	if len(moduleParts) > 0 {
+		lines = append(lines, fmt.Sprintf("Modules: %s", strings.Join(moduleParts, ", ")))
+	}
+
+	// Severity summary
+	lines = append(lines, fmt.Sprintf("Severity: %s", formatSeverityCounts(a.SeverityCounts)))
+
+	// Fix status
+	fixParts := []string{}
+	if a.HasFixable {
+		fixParts = append(fixParts, "has fixable CVEs")
+	}
+	if a.HasUnfixable {
+		fixParts = append(fixParts, "has unfixable CVEs")
+	}
+	if len(fixParts) > 0 {
+		lines = append(lines, fmt.Sprintf("Fix: %s", strings.Join(fixParts, ", ")))
+	}
+
+	if a.UpdateHint != "" {
+		lines = append(lines, fmt.Sprintf("Update: %s", a.UpdateHint))
+	}
+
+	content := strings.Join(lines, "\n")
+	fmt.Println(boxStyle.Render(content))
 	fmt.Println()
 }
 
-// chooseAction asks the user to accept or reject.
+// chooseAction asks the user to accept or cancel.
 func chooseAction() (string, error) {
 	var action string
 	form := huh.NewForm(
@@ -137,7 +151,7 @@ func chooseAction() (string, error) {
 				Title("What would you like to do?").
 				Options(
 					huh.NewOption("Accept risk (add exceptions and promote AMI)", "accept"),
-					huh.NewOption("Reject (stop pipeline)", "reject"),
+					huh.NewOption("Cancel (stop pipeline)", "cancel"),
 				).
 				Value(&action),
 		),
@@ -148,52 +162,40 @@ func chooseAction() (string, error) {
 	return action, nil
 }
 
-// walkThroughCVEs walks the reviewer through each blocking CVE for accept/skip decisions.
-func walkThroughCVEs(enriched []EnrichedFinding) ([]ReviewException, map[string]bool, error) {
+// walkThroughPackages walks the reviewer through each blocking package for accept/skip decisions.
+func walkThroughPackages(actions []PackageAction) ([]PackageExceptionEntry, error) {
 	fmt.Println()
-	fmt.Println(titleStyle.Render("─── Accept Risk: Walk through each CVE ───"))
+	fmt.Println(titleStyle.Render("--- Accept Risk: Walk through each blocking package ---"))
 	fmt.Println()
 
-	var exceptions []ReviewException
-	accepted := make(map[string]bool)
+	var exceptions []PackageExceptionEntry
 	defaultExpiry := time.Now().AddDate(0, 3, 0).Format("2006-01-02") // 90 days
 
-	for _, ef := range enriched {
-		fmt.Printf("  %s (%s) — %s %s → %s\n",
-			ef.CVEID, ef.Severity, ef.PackageName, ef.PackageVersion, ef.FixVersion)
-		if ef.Description != "" {
-			fmt.Printf("  %s\n", dimStyle.Render(truncateStr(ef.Description, 80)))
-		}
-		if ef.InstalledVia != "" {
-			fmt.Printf("  Installed via: %s\n", ef.InstalledVia)
-		}
-		if len(ef.RequiredBy) > 0 {
-			fmt.Printf("  Required by: %s\n", strings.Join(ef.RequiredBy, ", "))
-		}
-		fmt.Println()
+	blocking := filterBlocking(actions)
+
+	for _, a := range blocking {
+		printPackageCard(a)
 
 		var accept bool
-		var reason string
-		var expiry string
-		var persist bool
-
 		form := huh.NewForm(
 			huh.NewGroup(
 				huh.NewConfirm().
-					Title("Accept this CVE?").
+					Title("Accept risk for this package?").
 					Value(&accept),
 			),
 		)
 		if err := form.Run(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 
 		if !accept {
-			accepted[ef.CVEID] = false
+			fmt.Println(dimStyle.Render("  Skipped."))
+			fmt.Println()
 			continue
 		}
 
-		accepted[ef.CVEID] = true
+		var reason string
+		var expiry string
 
 		detailForm := huh.NewForm(
 			huh.NewGroup(
@@ -204,37 +206,52 @@ func walkThroughCVEs(enriched []EnrichedFinding) ([]ReviewException, map[string]
 				huh.NewInput().
 					Title(fmt.Sprintf("Expiry (YYYY-MM-DD, empty for %s)", defaultExpiry)).
 					Value(&expiry),
-				huh.NewConfirm().
-					Title("Persist to exceptions.json?").
-					Value(&persist),
 			),
 		)
 		if err := detailForm.Run(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 
 		if expiry == "" {
 			expiry = defaultExpiry
 		}
 
-		exceptions = append(exceptions, ReviewException{
-			CVEID:   ef.CVEID,
-			Reason:  reason,
-			Expires: expiry,
-			Persist: persist,
+		// Auto-populate CVEs covered from the package's modules.
+		var covered []CVECoverageEntry
+		for _, m := range a.Modules {
+			for _, cve := range m.CVEs {
+				covered = append(covered, CVECoverageEntry{
+					CVEID:          cve.ID,
+					Severity:       cve.Severity,
+					PackageVersion: m.Version,
+					FixedVersion:   cve.FixedVersion,
+					HasFix:         cve.HasFix,
+				})
+			}
+		}
+
+		exceptions = append(exceptions, PackageExceptionEntry{
+			PackageType: a.PackageType,
+			PackageName: a.PackageName,
+			Reason:      reason,
+			Expires:     expiry,
+			CVEsCovered: covered,
 		})
+
+		fmt.Println(successStyle.Render(fmt.Sprintf("  Accepted %s (%d CVEs covered)", a.PackageName, len(covered))))
+		fmt.Println()
 	}
 
-	return exceptions, accepted, nil
+	return exceptions, nil
 }
 
-// collectRejection prompts for a rejection reason.
-func collectRejection() (string, error) {
+// collectCancellation prompts for a cancellation reason.
+func collectCancellation() (string, error) {
 	var reason string
 	form := huh.NewForm(
 		huh.NewGroup(
 			huh.NewInput().
-				Title("Reason for rejection").
+				Title("Reason for cancellation").
 				Value(&reason).
 				Validate(huh.ValidateNotEmpty()),
 		),
@@ -246,22 +263,23 @@ func collectRejection() (string, error) {
 }
 
 // confirmDecision shows a summary and asks for final confirmation.
-func confirmDecision(action string, workflowID string, exceptions []ReviewException, rejectReason string) (bool, error) {
+func confirmDecision(action string, workflowID string, exceptions []PackageExceptionEntry, cancelReason string) (bool, error) {
 	fmt.Println()
-	fmt.Println(titleStyle.Render("─── Confirm ───"))
+	fmt.Println(titleStyle.Render("--- Confirm ---"))
 	fmt.Println()
 
 	if action == "accept" {
-		fmt.Printf("  Accepting %d CVEs for %s:\n", len(exceptions), workflowID)
+		totalCVEs := 0
 		for _, ex := range exceptions {
-			persistLabel := "one-time"
-			if ex.Persist {
-				persistLabel = "persist"
-			}
-			fmt.Printf("    %s — %s until %s (%s)\n", ex.CVEID, ex.Reason, ex.Expires, persistLabel)
+			totalCVEs += len(ex.CVEsCovered)
+		}
+		fmt.Printf("  Accepting %d packages (%d CVEs) for %s:\n", len(exceptions), totalCVEs, workflowID)
+		for _, ex := range exceptions {
+			fmt.Printf("    %s (%s) -- %s until %s (%d CVEs)\n",
+				ex.PackageName, ex.PackageType, ex.Reason, ex.Expires, len(ex.CVEsCovered))
 		}
 	} else {
-		fmt.Printf("  Rejecting %s: %s\n", workflowID, rejectReason)
+		fmt.Printf("  Cancelling %s: %s\n", workflowID, cancelReason)
 	}
 	fmt.Println()
 
@@ -279,9 +297,75 @@ func confirmDecision(action string, workflowID string, exceptions []ReviewExcept
 	return confirm, nil
 }
 
+// --- Helpers ---
+
+func gateStatusLabel(passed bool) string {
+	if passed {
+		return successStyle.Render("PASSED")
+	}
+	return errorStyle.Render("FAILED")
+}
+
+func formatCountsFromReport(c CVECounts) string {
+	var parts []string
+	if c.Critical > 0 {
+		parts = append(parts, fmt.Sprintf("%d Critical", c.Critical))
+	}
+	if c.High > 0 {
+		parts = append(parts, fmt.Sprintf("%d High", c.High))
+	}
+	if c.Medium > 0 {
+		parts = append(parts, fmt.Sprintf("%d Medium", c.Medium))
+	}
+	if c.Low > 0 {
+		parts = append(parts, fmt.Sprintf("%d Low", c.Low))
+	}
+	if c.Unknown > 0 {
+		parts = append(parts, fmt.Sprintf("%d Unknown", c.Unknown))
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatSeverityCounts(counts map[string]int) string {
+	var parts []string
+	order := []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"}
+	for _, sev := range order {
+		if n, ok := counts[sev]; ok && n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, sev))
+		}
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func countBlocking(actions []PackageAction) int {
+	n := 0
+	for _, a := range actions {
+		if a.Blocking {
+			n++
+		}
+	}
+	return n
+}
+
+func filterBlocking(actions []PackageAction) []PackageAction {
+	var blocking []PackageAction
+	for _, a := range actions {
+		if a.Blocking {
+			blocking = append(blocking, a)
+		}
+	}
+	return blocking
+}
+
 func truncateStr(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max-1] + "…"
+	return s[:max-1] + "..."
 }

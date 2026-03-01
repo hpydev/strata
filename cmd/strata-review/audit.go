@@ -14,40 +14,51 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// buildReviewArtifact constructs the audit artifact from review decisions.
+// buildReviewArtifact constructs the audit artifact from package-level review decisions.
 func buildReviewArtifact(
 	workflowID, buildID, amiID, reviewer, decision string,
-	enriched []EnrichedFinding,
-	exceptions []ReviewException,
-	accepted map[string]bool,
-	grypeHash, sbomHash string,
+	report *GateReport,
+	exceptions []PackageExceptionEntry,
+	gateReportHash string,
 ) ReviewArtifact {
-	var reviewed []CVEReviewEntry
-	for _, ef := range enriched {
-		reviewed = append(reviewed, CVEReviewEntry{
-			CVEID:      ef.CVEID,
-			Severity:   ef.Severity,
-			Package:    ef.PackageName,
-			Version:    ef.PackageVersion,
-			FixVersion: ef.FixVersion,
-			Accepted:   accepted[ef.CVEID],
+	// Build per-package review entries from the gate report actions.
+	acceptedPkgs := make(map[string]bool)
+	for _, ex := range exceptions {
+		acceptedPkgs[ex.PackageType+"/"+ex.PackageName] = true
+	}
+
+	var reviewed []PackageReviewEntry
+	for _, a := range report.Actions {
+		if !a.Blocking {
+			continue
+		}
+		totalCVEs := 0
+		for _, m := range a.Modules {
+			totalCVEs += len(m.CVEs)
+		}
+		reviewed = append(reviewed, PackageReviewEntry{
+			PackageType:    a.PackageType,
+			PackageName:    a.PackageName,
+			PackageVersion: a.PackageVersion,
+			CVECount:       totalCVEs,
+			Blocking:       a.Blocking,
+			Accepted:       acceptedPkgs[a.PackageType+"/"+a.PackageName],
 		})
 	}
 
-	logger.Debug("audit artifact built", "decision", decision, "cvesReviewed", len(reviewed), "exceptions", len(exceptions))
+	logger.Debug("audit artifact built", "decision", decision, "packagesReviewed", len(reviewed), "exceptions", len(exceptions))
 
 	return ReviewArtifact{
-		WorkflowID:   workflowID,
-		BuildID:      buildID,
-		AMIID:        amiID,
-		Reviewer:     reviewer,
-		Decision:     decision,
-		Timestamp:    time.Now().UTC(),
-		Exceptions:   exceptions,
-		CVEsReviewed: reviewed,
+		WorkflowID:       workflowID,
+		BuildID:          buildID,
+		AMIID:            amiID,
+		Reviewer:         reviewer,
+		Decision:         decision,
+		Timestamp:        time.Now().UTC(),
+		PackagesReviewed: reviewed,
+		Exceptions:       exceptions,
 		Checksums: ArtifactChecksums{
-			GrypeResultsSHA256: grypeHash,
-			SBOMSHA256:         sbomHash,
+			GateReportSHA256: gateReportHash,
 		},
 	}
 }

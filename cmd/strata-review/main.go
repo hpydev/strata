@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/user"
-	"path/filepath"
 	"strings"
+	"time"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -49,10 +49,10 @@ func main() {
 
 	ctx := context.Background()
 
-	fmt.Println(titleStyle.Render("strata-review — AMI pipeline review tool"))
+	fmt.Println(titleStyle.Render("strata-review -- AMI pipeline review tool"))
 	fmt.Println()
 
-	// Connect to Temporal.
+	// Step 1: Connect to Temporal.
 	fmt.Printf("  Connecting to Temporal (%s)...\n", cfg.TemporalAddress)
 	tc, err := client.Dial(client.Options{
 		HostPort:  cfg.TemporalAddress,
@@ -64,7 +64,7 @@ func main() {
 	defer tc.Close()
 	logger.Debug("temporal connected", "address", cfg.TemporalAddress)
 
-	// Set up S3 client.
+	// Step 2: Set up S3 client.
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.AWSRegion))
 	if err != nil {
 		logger.Fatalf("Failed to load AWS config: %v", err)
@@ -72,76 +72,43 @@ func main() {
 	s3Client := s3.NewFromConfig(awsCfg)
 	logger.Debug("s3 client initialized", "region", cfg.AWSRegion)
 
-	// Step 1: Discover pending reviews.
+	// Step 3: Discover pending reviews.
 	pending, err := discoverPendingReviews(ctx, tc)
 	if err != nil {
 		logger.Fatalf("Failed to discover pending reviews: %v", err)
 	}
 	logger.Debug("discovery complete", "pending", len(pending))
 
-	// Step 2: Select a review.
+	// Step 4: Select a review.
 	pr, err := selectPendingReview(pending)
 	if err != nil {
 		logger.Fatalf("Selection failed: %v", err)
 	}
-	logger.Debug("review selected", "workflowID", pr.WorkflowID, "buildID", pr.BuildContext.BuildID, "amiID", pr.BuildContext.AMIID, "blockingCVEs", len(pr.GateResult.Blocking))
+	logger.Debug("review selected", "workflowID", pr.WorkflowID, "buildID", pr.BuildContext.BuildID, "amiID", pr.BuildContext.AMIID)
 
-	// Step 3: Download Grype results + SBOM from S3.
 	buildID := pr.BuildContext.BuildID
 	bucket := cfg.SBOMBucket
 
-	tmpDir, err := os.MkdirTemp("", "strata-review-*")
+	// Step 5: Download gate-report.json from S3.
+	fmt.Printf("  Downloading gate report from s3://%s/%s/gate-report.json...\n", bucket, buildID)
+	report, gateReportHash, err := DownloadGateReport(ctx, s3Client, bucket, buildID)
 	if err != nil {
-		logger.Fatalf("Failed to create temp dir: %v", err)
+		logger.Fatalf("Failed to download gate report: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
-	logger.Debug("temp dir created", "path", tmpDir)
-
-	grypeKey := fmt.Sprintf("%s/grype-results.json", buildID)
-	grypeLocal := filepath.Join(tmpDir, "grype-results.json")
-	fmt.Printf("  Downloading grype results from s3://%s/%s...\n", bucket, grypeKey)
-	grypeHash, err := downloadFromS3(ctx, s3Client, bucket, grypeKey, grypeLocal)
-	if err != nil {
-		logger.Fatalf("Failed to download grype results: %v", err)
-	}
-	fmt.Printf("  SHA256: %s\n", dimStyle.Render(grypeHash))
-
-	sbomBucket, sbomKey, err := parseBucketAndKey(pr.BuildContext.SBOMS3URI)
-	if err != nil {
-		logger.Fatalf("Failed to parse SBOM URI: %v", err)
-	}
-	sbomLocal := filepath.Join(tmpDir, "sbom.cdx.json")
-	fmt.Printf("  Downloading SBOM from s3://%s/%s...\n", sbomBucket, sbomKey)
-	sbomHash, err := downloadFromS3(ctx, s3Client, sbomBucket, sbomKey, sbomLocal)
-	if err != nil {
-		logger.Fatalf("Failed to download SBOM: %v", err)
-	}
-	fmt.Printf("  SHA256: %s\n", dimStyle.Render(sbomHash))
+	fmt.Printf("  SHA256: %s\n", dimStyle.Render(gateReportHash))
+	fmt.Printf("  Actions: %d packages, %d blocking\n", len(report.Actions), countBlocking(report.Actions))
 	fmt.Println()
 
-	// Step 4: Parse and enrich.
-	grype, err := parseGrypeResults(grypeLocal)
-	if err != nil {
-		logger.Fatalf("Failed to parse grype results: %v", err)
-	}
-	sbom, err := parseSBOM(sbomLocal)
-	if err != nil {
-		logger.Fatalf("Failed to parse SBOM: %v", err)
-	}
-	enriched := enrichFindings(pr.GateResult.Blocking, grype, sbom)
-	logger.Debug("enrichment complete", "findings", len(enriched))
-
-	// Step 5: Show summary + optional detail.
-	if err := showSummary(pr, enriched); err != nil {
+	// Step 6: Show package action summary.
+	if err := showGateReportSummary(pr, report); err != nil {
 		logger.Fatalf("Summary display failed: %v", err)
 	}
 
-	// Step 6: Choose action.
+	// Step 7: Choose action.
 	action, err := chooseAction()
 	if err != nil {
 		logger.Fatalf("Action selection failed: %v", err)
 	}
-
 	logger.Debug("action selected", "action", action)
 
 	// Get reviewer name.
@@ -152,32 +119,32 @@ func main() {
 		}
 	}
 
-	var exceptions []ReviewException
-	var accepted map[string]bool
-	var rejectReason string
+	var exceptions []PackageExceptionEntry
+	var cancelReason string
 
 	if action == "accept" {
-		// Step 7a: Walk through each CVE.
-		exceptions, accepted, err = walkThroughCVEs(enriched)
+		// Step 8a: Walk through blocking packages.
+		exceptions, err = walkThroughPackages(report.Actions)
 		if err != nil {
-			logger.Fatalf("CVE walkthrough failed: %v", err)
+			logger.Fatalf("Package walkthrough failed: %v", err)
+		}
+		logger.Debug("package walkthrough complete", "exceptions", len(exceptions))
+
+		if len(exceptions) == 0 {
+			fmt.Println(errorStyle.Render("  No packages accepted. Cannot proceed with accept signal."))
+			return
 		}
 	} else {
-		// Step 7b: Collect rejection reason.
-		rejectReason, err = collectRejection()
+		// Step 8b: Collect cancellation reason.
+		cancelReason, err = collectCancellation()
 		if err != nil {
-			logger.Fatalf("Rejection failed: %v", err)
+			logger.Fatalf("Cancellation failed: %v", err)
 		}
-		accepted = make(map[string]bool)
-	}
-	if action == "accept" {
-		logger.Debug("cve walkthrough complete", "exceptions", len(exceptions), "accepted", len(accepted))
-	} else {
-		logger.Debug("rejection collected", "reasonLen", len(rejectReason))
+		logger.Debug("cancellation collected", "reasonLen", len(cancelReason))
 	}
 
-	// Step 8: Confirm.
-	confirmed, err := confirmDecision(action, pr.WorkflowID, exceptions, rejectReason)
+	// Step 9: Confirm.
+	confirmed, err := confirmDecision(action, pr.WorkflowID, exceptions, cancelReason)
 	if err != nil {
 		logger.Fatalf("Confirmation failed: %v", err)
 	}
@@ -186,30 +153,43 @@ func main() {
 		return
 	}
 
-	// Step 9: Upload audit artifact.
+	// Step 10: Upload exceptions.json to S3 (accept only).
+	if action == "accept" {
+		exFile := PackageExceptionFile{
+			Reviewer:   reviewer,
+			Timestamp:  time.Now().UTC().Format(time.RFC3339),
+			BuildID:    buildID,
+			Exceptions: exceptions,
+		}
+		fmt.Printf("  Uploading exceptions to s3://%s/%s/exceptions.json...\n", bucket, buildID)
+		if err := UploadExceptionsFile(ctx, s3Client, bucket, buildID, exFile); err != nil {
+			logger.Fatalf("Failed to upload exceptions: %v", err)
+		}
+	}
+
+	// Step 11: Upload audit artifact.
 	artifact := buildReviewArtifact(
-		pr.WorkflowID, buildID, pr.BuildContext.AMIID, reviewer, action,
-		enriched, exceptions, accepted,
-		grypeHash, sbomHash,
+		pr.WorkflowID, buildID, report.AMIID, reviewer, action,
+		report, exceptions, gateReportHash,
 	)
-	if action == "reject" {
-		artifact.RejectReason = rejectReason
+	if action == "cancel" {
+		artifact.CancelReason = cancelReason
 	}
 	fmt.Printf("  Uploading audit artifact to s3://%s/%s/review-artifact.json...\n", bucket, buildID)
 	if err := uploadAuditArtifact(ctx, s3Client, bucket, buildID, artifact); err != nil {
 		logger.Fatalf("Failed to upload audit artifact: %v", err)
 	}
 
-	// Step 10: Send signal.
+	// Step 12: Send signal.
 	if action == "accept" {
-		err = sendAcceptSignal(ctx, tc, pr.WorkflowID, pr.RunID, ReviewAcceptSignal{
-			Reviewer:   reviewer,
-			Exceptions: exceptions,
+		err = sendAcceptSignal(ctx, tc, pr.WorkflowID, pr.RunID, ReviewAcceptSignalV2{
+			Reviewer: reviewer,
+			BuildID:  buildID,
 		})
 	} else {
-		err = sendRejectSignal(ctx, tc, pr.WorkflowID, pr.RunID, ReviewRejectSignal{
+		err = sendCancelSignal(ctx, tc, pr.WorkflowID, pr.RunID, ReviewCancelSignal{
 			Reviewer: reviewer,
-			Reason:   rejectReason,
+			Reason:   cancelReason,
 		})
 	}
 	if err != nil {
@@ -218,9 +198,9 @@ func main() {
 
 	fmt.Println()
 	if action == "accept" {
-		fmt.Println(successStyle.Render("  ✓ Accept signal sent. Workflow will continue to promote AMI."))
+		fmt.Println(successStyle.Render("  Accept signal sent. Workflow will re-evaluate gate with new exceptions."))
 	} else {
-		fmt.Println(successStyle.Render("  ✓ Reject signal sent. Workflow will terminate."))
+		fmt.Println(successStyle.Render("  Cancel signal sent. Workflow will terminate."))
 	}
 }
 

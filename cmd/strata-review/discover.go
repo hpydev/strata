@@ -54,23 +54,10 @@ func discoverPendingReviews(ctx context.Context, c client.Client) ([]PendingRevi
 			continue
 		}
 
-		// Query gate-result.
-		gateResp, err := c.QueryWorkflow(ctx, wfID, runID, "gate-result")
-		if err != nil {
-			logger.Debug("gate-result query failed", "workflow", wfID, "err", err)
-			continue
-		}
-		var gate GateResult
-		if err := gateResp.Get(&gate); err != nil {
-			logger.Debug("gate-result decode failed", "workflow", wfID, "err", err)
-			continue
-		}
-
 		pending = append(pending, PendingReview{
 			WorkflowID:   wfID,
 			RunID:        runID,
 			BuildContext: bc,
-			GateResult:   gate,
 			ReviewStatus: status,
 		})
 	}
@@ -93,36 +80,3 @@ func formatWaitTime(waitingSince string) string {
 	}
 	return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
 }
-
-// formatCounts returns a summary string like "3 Critical, 2 High".
-func formatCounts(gate GateResult) string {
-	var parts []string
-	if gate.Counts.Critical > 0 {
-		parts = append(parts, fmt.Sprintf("%d Critical", gate.Counts.Critical))
-	}
-	if gate.Counts.High > 0 {
-		parts = append(parts, fmt.Sprintf("%d High", gate.Counts.High))
-	}
-	if gate.Counts.Medium > 0 {
-		parts = append(parts, fmt.Sprintf("%d Medium", gate.Counts.Medium))
-	}
-	if gate.Counts.Low > 0 {
-		parts = append(parts, fmt.Sprintf("%d Low", gate.Counts.Low))
-	}
-	if len(parts) == 0 {
-		return "no blocking CVEs"
-	}
-	return joinParts(parts)
-}
-
-func joinParts(parts []string) string {
-	result := ""
-	for i, p := range parts {
-		if i > 0 {
-			result += ", "
-		}
-		result += p
-	}
-	return result
-}
-
