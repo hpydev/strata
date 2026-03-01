@@ -72,6 +72,18 @@ build {
     extra_arguments = ["--extra-vars", "build_id=${var.build_id}"]
   }
 
+  # Reboot after dnf update + hardening so the new kernel is active
+  # when syft generates the SBOM (otherwise it scans the old kernel modules)
+  provisioner "shell" {
+    expect_disconnect = true
+    inline            = ["sudo reboot"]
+  }
+
+  provisioner "shell" {
+    pause_before = "30s"
+    inline       = ["echo 'Rebooted — running kernel: '$(uname -r)"]
+  }
+
   provisioner "shell" {
     environment_vars = [
       "BUILD_ID=${var.build_id}"
