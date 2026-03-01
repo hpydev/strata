@@ -162,6 +162,14 @@ type ReviewStatus struct {
 	WaitingSince string `json:"waiting_since"`
 }
 
+// BuildContext is returned by the "build-context" query handler.
+type BuildContext struct {
+	BuildID   string `json:"build_id"`
+	AMIID     string `json:"ami_id"`
+	SBOMS3URI string `json:"sbom_s3_uri"`
+	Bucket    string `json:"bucket"`
+}
+
 // toMillis converts a time.Time to milliseconds since epoch for Parquet timestamps.
 func toMillis(t time.Time) int64 {
 	return t.UnixMilli()
