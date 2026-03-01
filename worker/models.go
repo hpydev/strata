@@ -67,6 +67,8 @@ type WriteMetadataInput struct {
 	OSFamily   string     `json:"os_family"`
 	GateResult GateResult `json:"gate_result"`
 	SBOMS3URI  string     `json:"sbom_s3_uri"`
+	Status     string     `json:"status"`
+	Reviewer   string     `json:"reviewer"`
 }
 
 // UpdateKarpenterInput is the input for the update_karpenter activity.
@@ -131,6 +133,33 @@ type Config struct {
 	DatabaseURL     string
 	EKSClusterName  string
 	TemporalAddress string
+}
+
+// ReviewAcceptSignal is the payload sent via the "review-accept" Temporal signal.
+type ReviewAcceptSignal struct {
+	Reviewer   string            `json:"reviewer"`
+	Exceptions []ReviewException `json:"exceptions"`
+}
+
+// ReviewException is a per-CVE decision made during human review.
+type ReviewException struct {
+	CVEID   string `json:"cveId"`
+	Reason  string `json:"reason"`
+	Expires string `json:"expires"`
+	Persist bool   `json:"persist"`
+}
+
+// ReviewRejectSignal is the payload sent via the "review-reject" Temporal signal.
+type ReviewRejectSignal struct {
+	Reviewer string `json:"reviewer"`
+	Reason   string `json:"reason"`
+}
+
+// ReviewStatus is returned by the "review-status" query handler.
+type ReviewStatus struct {
+	Status       string `json:"status"`
+	BlockingCVEs int    `json:"blocking_cves"`
+	WaitingSince string `json:"waiting_since"`
 }
 
 // toMillis converts a time.Time to milliseconds since epoch for Parquet timestamps.
