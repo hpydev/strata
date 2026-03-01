@@ -54,10 +54,16 @@ func enrichFindings(blocking []Finding, grype *GrypeOutput, sbom *SBOM) []Enrich
 
 	// Index SBOM components by purl (strip version qualifiers for fuzzy match).
 	sbomByPURL := make(map[string]*SBOMComponent)
+	// Also index by name+version for fallback when PURL is unavailable.
+	type nameVersion struct{ name, version string }
+	sbomByNameVer := make(map[nameVersion]*SBOMComponent)
 	for i := range sbom.Components {
 		c := &sbom.Components[i]
 		if c.PURL != "" {
 			sbomByPURL[stripPURLQualifiers(c.PURL)] = c
+		}
+		if c.Name != "" {
+			sbomByNameVer[nameVersion{c.Name, c.Version}] = c
 		}
 	}
 
@@ -111,15 +117,17 @@ func enrichFindings(blocking []Finding, grype *GrypeOutput, sbom *SBOM) []Enrich
 			}
 		}
 
-		// Enrich from SBOM.
-		purl := ef.PURL
-		if purl == "" {
-			purl = fmt.Sprintf("pkg:pypi/%s@%s", f.PackageName, f.PackageVersion)
+		// Enrich from SBOM: try PURL match first, fall back to name+version.
+		var comp *SBOMComponent
+		if ef.PURL != "" {
+			comp = sbomByPURL[stripPURLQualifiers(ef.PURL)]
 		}
-		if comp, ok := sbomByPURL[stripPURLQualifiers(purl)]; ok {
+		if comp == nil {
+			comp = sbomByNameVer[nameVersion{f.PackageName, f.PackageVersion}]
+		}
+		if comp != nil {
 			ef.InstalledVia = installMethodLabel(getProperty(comp, "syft:package:foundBy"))
 			ef.DiskLocations = getLocationProperties(comp)
-			// Reverse deps by bom-ref.
 			if deps, ok := reverseDeps[comp.BomRef]; ok {
 				ef.RequiredBy = deps
 			}
@@ -140,6 +148,10 @@ func installMethodLabel(foundBy string) string {
 		return "Go binary"
 	case "linux-kernel-cataloger":
 		return "kernel"
+	case "rpm-db-cataloger":
+		return "rpm"
+	case "dpkg-db-cataloger":
+		return "dpkg"
 	default:
 		return foundBy
 	}

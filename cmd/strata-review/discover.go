@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -118,8 +117,3 @@ func joinParts(parts []string) string {
 	return result
 }
 
-// prettyJSON formats a struct as indented JSON for debugging.
-func prettyJSON(v any) string {
-	b, _ := json.MarshalIndent(v, "", "  ")
-	return string(b)
-}

@@ -109,7 +109,9 @@ func TestInstallMethodLabel(t *testing.T) {
 		{"python-installed-package-cataloger", "pip/system"},
 		{"go-module-binary-cataloger", "Go binary"},
 		{"linux-kernel-cataloger", "kernel"},
-		{"rpm-db-cataloger", "rpm-db-cataloger"},
+		{"rpm-db-cataloger", "rpm"},
+		{"dpkg-db-cataloger", "dpkg"},
+		{"some-unknown-cataloger", "some-unknown-cataloger"},
 	}
 	for _, tt := range tests {
 		got := installMethodLabel(tt.foundBy)
