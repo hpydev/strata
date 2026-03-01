@@ -386,17 +386,7 @@ func (a *Activities) WriteMetadata(ctx context.Context, input WriteMetadataInput
 func (a *Activities) UpdateKarpenter(ctx context.Context, input UpdateKarpenterInput) error {
 	logger := activity.GetLogger(ctx)
 
-	// Tag AMI as approved
-	_, err := a.EC2Client.CreateTags(ctx, &ec2.CreateTagsInput{
-		Resources: []string{input.AMIID},
-		Tags: []ec2types.Tag{
-			{Key: aws.String("pipeline:approved"), Value: aws.String("true")},
-			{Key: aws.String("pipeline:env"), Value: aws.String("nonprod")},
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("tagging AMI as approved: %w", err)
-	}
+	// AMI is already tagged by WriteMetadata via amiTagsForStatus.
 
 	// STUB: In production, this would:
 	// 1. aws eks update-kubeconfig --name <cluster> --region <region>

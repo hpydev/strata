@@ -130,6 +130,7 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 		})
 
 		selector.AddFuture(timer, func(f workflow.Future) {
+			_ = f.Get(ctx, nil)
 			status = "review_timeout"
 			promote = false
 			reviewStatus.Status = "timeout"
