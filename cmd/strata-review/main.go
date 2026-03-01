@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	_ "log"
 	"os"
 	"strings"
 )
