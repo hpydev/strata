@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -76,55 +75,47 @@ func TestAmiTagsForStatus(t *testing.T) {
 	}
 }
 
-func TestPersistExceptions(t *testing.T) {
-	// Create a temp exceptions file with one existing entry
-	tmpFile, err := os.CreateTemp("", "exceptions-*.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.Remove(tmpFile.Name())
-
-	existing := ExceptionsFile{
-		Exceptions: []CVEException{
-			{CVEID: "CVE-2024-0000", Reason: "existing", Expires: "2099-12-31"},
+func TestParseExceptionsFile(t *testing.T) {
+	// Verify PackageExceptionFile JSON round-trip (replaces old file-based test).
+	file := PackageExceptionFile{
+		Reviewer:  "alan",
+		Timestamp: "2026-03-01T00:00:00Z",
+		BuildID:   "build-001",
+		Exceptions: []PackageExceptionEntry{
+			{
+				PackageType: "rpm",
+				PackageName: "openssl",
+				Reason:      "not reachable",
+				Expires:     "2026-06-01",
+				CVEsCovered: []CVECoverageEntry{
+					{CVEID: "CVE-2024-1111", Severity: "HIGH", PackageVersion: "1.1.1", HasFix: true},
+				},
+			},
 		},
 	}
-	data, _ := json.MarshalIndent(existing, "", "  ")
-	os.WriteFile(tmpFile.Name(), data, 0644)
-
-	// Persist two new exceptions — one with Persist=true, one with Persist=false
-	newExceptions := []ReviewException{
-		{CVEID: "CVE-2024-1111", Reason: "not reachable", Expires: "2026-06-01", Persist: true},
-		{CVEID: "CVE-2024-2222", Reason: "one-time only", Expires: "", Persist: false},
-	}
-
-	err = persistExceptionsToFile(tmpFile.Name(), newExceptions)
+	data, err := json.Marshal(file)
 	if err != nil {
-		t.Fatalf("persistExceptionsToFile: %v", err)
+		t.Fatalf("marshal: %v", err)
 	}
 
-	// Read back and verify
-	result, err := os.ReadFile(tmpFile.Name())
-	if err != nil {
-		t.Fatal(err)
+	var got PackageExceptionFile
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
 	}
-	var got ExceptionsFile
-	json.Unmarshal(result, &got)
 
-	// Should have 2 entries: original + the one with Persist=true (Persist=false skipped)
-	if len(got.Exceptions) != 2 {
-		t.Fatalf("expected 2 exceptions, got %d", len(got.Exceptions))
+	if got.Reviewer != "alan" {
+		t.Errorf("expected reviewer 'alan', got %s", got.Reviewer)
 	}
-	if got.Exceptions[0].CVEID != "CVE-2024-0000" {
-		t.Errorf("expected CVE-2024-0000 at index 0, got %s", got.Exceptions[0].CVEID)
+	if len(got.Exceptions) != 1 {
+		t.Fatalf("expected 1 exception, got %d", len(got.Exceptions))
 	}
-	if got.Exceptions[1].CVEID != "CVE-2024-1111" {
-		t.Errorf("expected CVE-2024-1111 at index 1, got %s", got.Exceptions[1].CVEID)
+	if got.Exceptions[0].PackageName != "openssl" {
+		t.Errorf("expected package 'openssl', got %s", got.Exceptions[0].PackageName)
 	}
-	if got.Exceptions[1].Reason != "not reachable" {
-		t.Errorf("expected 'not reachable', got %s", got.Exceptions[1].Reason)
+	if len(got.Exceptions[0].CVEsCovered) != 1 {
+		t.Fatalf("expected 1 CVE covered, got %d", len(got.Exceptions[0].CVEsCovered))
 	}
-	if got.Exceptions[1].Expires != "2026-06-01" {
-		t.Errorf("expected '2026-06-01', got %s", got.Exceptions[1].Expires)
+	if got.Exceptions[0].CVEsCovered[0].CVEID != "CVE-2024-1111" {
+		t.Errorf("expected CVE-2024-1111, got %s", got.Exceptions[0].CVEsCovered[0].CVEID)
 	}
 }

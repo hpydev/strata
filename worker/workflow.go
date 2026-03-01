@@ -214,8 +214,9 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 			StartToCloseTimeout: 1 * time.Minute,
 			RetryPolicy:         standardRetry,
 		})
-		err = workflow.ExecuteActivity(persistCtx, "PersistExceptions", PersistExceptionsInput{
-			Exceptions: persistExceptions,
+		err = workflow.ExecuteActivity(persistCtx, "PersistExceptions", PersistExceptionsInputV2{
+			BuildID: buildID,
+			Bucket:  "", // derived at runtime
 		}).Get(ctx, nil)
 		if err != nil {
 			return PipelineResult{}, err
