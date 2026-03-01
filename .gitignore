@@ -11,6 +11,9 @@ infra/trino-config/catalog/ami_lake.properties
 /dist/
 /strata-review
 
+# Worktrees
+.worktrees/
+
 # OS
 .DS_Store
 
