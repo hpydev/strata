@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -8,13 +9,25 @@ import (
 	"go.temporal.io/sdk/workflow"
 )
 
+const reviewTimeout = 24 * time.Hour
+
 // AMIPipelineWorkflow orchestrates the five-stage AMI pipeline.
+// On gate failure, it waits up to 24h for a human review signal.
 func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult, error) {
 	logger := workflow.GetLogger(ctx)
 	buildID := uuid.New().String()
 
 	if osFamily == "" {
 		osFamily = "al2023"
+	}
+
+	// Register review-status query handler.
+	reviewStatus := ReviewStatus{Status: "not_applicable"}
+	err := workflow.SetQueryHandler(ctx, "review-status", func() (ReviewStatus, error) {
+		return reviewStatus, nil
+	})
+	if err != nil {
+		return PipelineResult{}, err
 	}
 
 	// Retry policy for expensive, idempotent activities.
@@ -31,14 +44,13 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 	}
 
 	// Step 1: Build AMI (long-running — 20-30 min).
-	// Heartbeat timeout: if the activity stops heartbeating for 5 min, Temporal reschedules it.
 	buildCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 1 * time.Hour,
 		HeartbeatTimeout:    5 * time.Minute,
 		RetryPolicy:         standardRetry,
 	})
 	var buildResult BuildAMIOutput
-	err := workflow.ExecuteActivity(buildCtx, "BuildAMI", BuildAMIInput{
+	err = workflow.ExecuteActivity(buildCtx, "BuildAMI", BuildAMIInput{
 		BuildID:  buildID,
 		OSFamily: osFamily,
 	}).Get(ctx, &buildResult)
@@ -77,9 +89,57 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 	}
 	logger.Info("Gate evaluated", "passed", gateResult.Passed)
 
-	// Step 4: Write metadata to PostgreSQL + S3 Parquet.
-	// Handles both gate pass and gate fail paths.
-	// On gate fail: deregisters AMI, writes gate_failed status, returns non-retryable error.
+	// Determine status and whether to promote based on gate result + human review.
+	status := "staged"
+	reviewer := ""
+	promote := true
+	var persistExceptions []ReviewException
+
+	if !gateResult.Passed {
+		// Gate failed — wait for human review signal.
+		logger.Info("Gate failed, awaiting human review", "blocking", len(gateResult.Blocking))
+		reviewStatus = ReviewStatus{
+			Status:       "awaiting_review",
+			BlockingCVEs: len(gateResult.Blocking),
+			WaitingSince: workflow.Now(ctx).UTC().Format(time.RFC3339),
+		}
+
+		acceptCh := workflow.GetSignalChannel(ctx, "review-accept")
+		rejectCh := workflow.GetSignalChannel(ctx, "review-reject")
+		timer := workflow.NewTimer(ctx, reviewTimeout)
+
+		selector := workflow.NewSelector(ctx)
+
+		var acceptSignal ReviewAcceptSignal
+		selector.AddReceive(acceptCh, func(c workflow.ReceiveChannel, more bool) {
+			c.Receive(ctx, &acceptSignal)
+			status = "risk_accepted"
+			reviewer = acceptSignal.Reviewer
+			promote = true
+			persistExceptions = acceptSignal.Exceptions
+			reviewStatus.Status = "accepted"
+		})
+
+		var rejectSignal ReviewRejectSignal
+		selector.AddReceive(rejectCh, func(c workflow.ReceiveChannel, more bool) {
+			c.Receive(ctx, &rejectSignal)
+			status = "rejected"
+			reviewer = rejectSignal.Reviewer
+			promote = false
+			reviewStatus.Status = "rejected"
+		})
+
+		selector.AddFuture(timer, func(f workflow.Future) {
+			status = "review_timeout"
+			promote = false
+			reviewStatus.Status = "timeout"
+		})
+
+		selector.Select(ctx)
+		logger.Info("Review resolved", "status", status, "reviewer", reviewer)
+	}
+
+	// Step 4: Write metadata to PostgreSQL + S3 Parquet (always runs).
 	metadataCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 10 * time.Minute,
 		RetryPolicy:         standardRetry,
@@ -90,13 +150,39 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 		OSFamily:   osFamily,
 		GateResult: gateResult,
 		SBOMS3URI:  buildResult.SBOMS3URI,
+		Status:     status,
+		Reviewer:   reviewer,
 	}).Get(ctx, nil)
 	if err != nil {
 		return PipelineResult{}, err
 	}
-	logger.Info("Metadata written")
+	logger.Info("Metadata written", "status", status)
 
-	// Step 5: Update Karpenter NodeClass (only reached if gate passed).
+	// Persist exceptions if reviewer chose to (only on accept path).
+	if len(persistExceptions) > 0 {
+		persistCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			StartToCloseTimeout: 1 * time.Minute,
+			RetryPolicy:         standardRetry,
+		})
+		err = workflow.ExecuteActivity(persistCtx, "PersistExceptions", PersistExceptionsInput{
+			Exceptions: persistExceptions,
+		}).Get(ctx, nil)
+		if err != nil {
+			return PipelineResult{}, err
+		}
+		logger.Info("Exceptions persisted")
+	}
+
+	if !promote {
+		return PipelineResult{
+			BuildID:    buildID,
+			AMIID:      buildResult.AMIID,
+			GatePassed: false,
+			CVECounts:  gateResult.Counts,
+		}, fmt.Errorf("pipeline stopped: %s", status)
+	}
+
+	// Step 5: Update Karpenter NodeClass (only if promoting).
 	karpenterCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 10 * time.Minute,
 		RetryPolicy:         standardRetry,
