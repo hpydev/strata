@@ -11,6 +11,8 @@ vars:
     sh: git tag -l 'strata-review/v*' --sort=-v:refname | head -n1 | sed 's|strata-review/||' || echo dev
   GOWNO_VERSION:
     sh: git tag -l 'gowno/v*' --sort=-v:refname | head -n1 | sed 's|gowno/||' || echo dev
+  SBOM_VERSION:
+    sh: git tag -l 'strata-sbom/v*' --sort=-v:refname | head -n1 | sed 's|strata-sbom/||' || echo dev
   DOCKER_REGISTRY: ghcr.io/alan
 
 tasks:
@@ -22,11 +24,11 @@ tasks:
 
   build:
     desc: Build all components
-    deps: [worker:build, review:build, gowno:build]
+    deps: [worker:build, review:build, gowno:build, sbom:build]
 
   test:
     desc: Run all tests
-    deps: [worker:test, review:test, gowno:test]
+    deps: [worker:test, review:test, gowno:test, sbom:test]
 
   lint:
     desc: Lint all code
@@ -38,6 +40,7 @@ tasks:
       - 'echo "strata-worker: {{.WORKER_VERSION}} ({{.GIT_COMMIT}})"'
       - 'echo "strata-review: {{.REVIEW_VERSION}} ({{.GIT_COMMIT}})"'
       - 'echo "gowno:         {{.GOWNO_VERSION}} ({{.GIT_COMMIT}})"'
+      - 'echo "strata-sbom:  {{.SBOM_VERSION}} ({{.GIT_COMMIT}})"'
     silent: true
 
   # ─── Worker ───────────────────────────────────────────────────
@@ -83,6 +86,28 @@ tasks:
     deps: [review:build]
     cmds:
       - ./dist/strata-review {{.CLI_ARGS}}
+
+  # ─── SBOM Pipeline ─────────────────────────────────────────
+  sbom:build:
+    desc: Build strata-sbom binary
+    cmds:
+      - >-
+        go build
+        -ldflags "-X main.Version={{.SBOM_VERSION}} -X main.GitCommit={{.GIT_COMMIT}} -X main.BuildDate={{.BUILD_DATE}}"
+        -o dist/strata-sbom ./cmd/strata-sbom/
+    sources: [cmd/strata-sbom/**/*.go, go.mod, go.sum]
+    generates: [dist/strata-sbom]
+
+  sbom:test:
+    desc: Run strata-sbom tests
+    cmds:
+      - go test ./cmd/strata-sbom/... -v -race
+
+  sbom:run:
+    desc: Build and run strata-sbom locally
+    deps: [sbom:build]
+    cmds:
+      - ./dist/strata-sbom {{.CLI_ARGS}}
 
   # ─── Go Lint ──────────────────────────────────────────────────
   go:lint:
@@ -169,6 +194,24 @@ tasks:
     cmds:
       - task: _bump
         vars: { COMPONENT: gowno, BUMP: major }
+
+  sbom:bump:patch:
+    desc: Bump strata-sbom patch version
+    cmds:
+      - task: _bump
+        vars: { COMPONENT: strata-sbom, BUMP: patch }
+
+  sbom:bump:minor:
+    desc: Bump strata-sbom minor version
+    cmds:
+      - task: _bump
+        vars: { COMPONENT: strata-sbom, BUMP: minor }
+
+  sbom:bump:major:
+    desc: Bump strata-sbom major version
+    cmds:
+      - task: _bump
+        vars: { COMPONENT: strata-sbom, BUMP: major }
 
   _bump:
     internal: true
