@@ -475,6 +475,51 @@ func amiTagsForStatus(status, reviewer string, gate GateResult) []ec2types.Tag {
 	}
 }
 
+// persistExceptionsToFile reads the existing exceptions file, appends new persistent entries,
+// and writes atomically via temp file + rename.
+func persistExceptionsToFile(path string, exceptions []ReviewException) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading exceptions file: %w", err)
+	}
+	var file ExceptionsFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return fmt.Errorf("parsing exceptions file: %w", err)
+	}
+
+	for _, e := range exceptions {
+		if !e.Persist {
+			continue
+		}
+		file.Exceptions = append(file.Exceptions, CVEException{
+			CVEID:   e.CVEID,
+			Reason:  e.Reason,
+			Expires: e.Expires,
+		})
+	}
+
+	out, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshaling exceptions: %w", err)
+	}
+
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, out, 0644); err != nil {
+		return fmt.Errorf("writing temp file: %w", err)
+	}
+	return os.Rename(tmp, path)
+}
+
+// PersistExceptionsInput is the input for the PersistExceptions activity.
+type PersistExceptionsInput struct {
+	Exceptions []ReviewException `json:"exceptions"`
+}
+
+// PersistExceptions appends reviewer-approved exceptions to the exceptions.json file.
+func (a *Activities) PersistExceptions(ctx context.Context, input PersistExceptionsInput) error {
+	return persistExceptionsToFile("worker/exceptions.json", input.Exceptions)
+}
+
 func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
