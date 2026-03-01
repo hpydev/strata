@@ -288,15 +288,13 @@ func (a *Activities) EvaluateGate(ctx context.Context, input EvaluateGateInput) 
 }
 
 // WriteMetadata dual-writes to PostgreSQL (hot tier) and S3 Parquet (Trino tier).
-// On gate failure: deregisters the AMI and returns a non-retryable error.
+// It uses the explicit Status field from the input — the workflow controls flow.
 func (a *Activities) WriteMetadata(ctx context.Context, input WriteMetadataInput) error {
 	logger := activity.GetLogger(ctx)
-	gate := input.GateResult
-	status := "staged"
-	eventType := "gate_passed"
-	if !gate.Passed {
-		status = "gate_failed"
-		eventType = "gate_failed"
+	status := input.Status
+	eventType := status
+	if status == "staged" {
+		eventType = "gate_passed"
 	}
 	scanTS := time.Now().UTC()
 
@@ -317,7 +315,8 @@ func (a *Activities) WriteMetadata(ctx context.Context, input WriteMetadataInput
 			cve_critical=EXCLUDED.cve_critical, cve_high=EXCLUDED.cve_high,
 			cve_medium=EXCLUDED.cve_medium, cve_low=EXCLUDED.cve_low`,
 		input.BuildID, input.OSFamily, input.AMIID, status, input.SBOMS3URI,
-		gate.Counts.Critical, gate.Counts.High, gate.Counts.Medium, gate.Counts.Low,
+		input.GateResult.Counts.Critical, input.GateResult.Counts.High,
+		input.GateResult.Counts.Medium, input.GateResult.Counts.Low,
 	)
 	if err != nil {
 		return fmt.Errorf("inserting image_record: %w", err)
@@ -335,7 +334,7 @@ func (a *Activities) WriteMetadata(ctx context.Context, input WriteMetadataInput
 
 	// 2. S3 Parquet (Trino tier)
 	var vulnRows []VulnSnapshotRow
-	for _, f := range gate.Findings {
+	for _, f := range input.GateResult.Findings {
 		vulnRows = append(vulnRows, VulnSnapshotRow{
 			SnapshotID:     f.SnapshotID,
 			BuildID:        input.BuildID,
@@ -360,38 +359,25 @@ func (a *Activities) WriteMetadata(ctx context.Context, input WriteMetadataInput
 		Region:         a.Config.AWSRegion,
 		EventType:      eventType,
 		EventTimestamp: toMillis(scanTS),
-		TargetEnv:      "",
-		TargetType:     "",
-		TargetID:       "",
 		InitiatedBy:    "pipeline",
 	}
 	if err := UploadLifecycleEventParquet(ctx, a.S3Client, eventRow, a.Config.SBOMBucket); err != nil {
 		return fmt.Errorf("uploading lifecycle event parquet: %w", err)
 	}
 
-	logger.Info("Metadata written", "status", status, "vulns", len(vulnRows))
-
-	// Gate failure: tag AMI with failure details for forensics, then fail workflow
-	if !gate.Passed {
+	// Tag AMI based on outcome
+	tags := amiTagsForStatus(status, input.Reviewer, input.GateResult)
+	if len(tags) > 0 {
 		_, err := a.EC2Client.CreateTags(ctx, &ec2.CreateTagsInput{
 			Resources: []string{input.AMIID},
-			Tags: []ec2types.Tag{
-				{Key: aws.String("pipeline:status"), Value: aws.String("gate_failed")},
-				{Key: aws.String("pipeline:blocking-cves"), Value: aws.String(fmt.Sprintf("%d", len(gate.Blocking)))},
-				{Key: aws.String("pipeline:cve-critical"), Value: aws.String(fmt.Sprintf("%d", gate.Counts.Critical))},
-				{Key: aws.String("pipeline:cve-high"), Value: aws.String(fmt.Sprintf("%d", gate.Counts.High))},
-			},
+			Tags:      tags,
 		})
 		if err != nil {
-			logger.Warn("Failed to tag AMI with gate results", "ami_id", input.AMIID, "error", err)
+			logger.Warn("Failed to tag AMI", "ami_id", input.AMIID, "error", err)
 		}
-		logger.Warn("Gate failed — AMI retained for forensics", "ami_id", input.AMIID,
-			"blocking", len(gate.Blocking))
-		return temporal.NewNonRetryableApplicationError(
-			fmt.Sprintf("Quality gate failed. %d blocking CVEs. AMI %s retained for forensics.", len(gate.Blocking), input.AMIID),
-			"GateFailed", nil)
 	}
 
+	logger.Info("Metadata written", "status", status, "vulns", len(vulnRows))
 	return nil
 }
 
@@ -453,6 +439,40 @@ func (a *Activities) UpdateKarpenter(ctx context.Context, input UpdateKarpenterI
 
 	logger.Info("AMI approved for nonprod", "ami_id", input.AMIID)
 	return nil
+}
+
+// amiTagsForStatus returns the EC2 tags to apply based on pipeline outcome.
+func amiTagsForStatus(status, reviewer string, gate GateResult) []ec2types.Tag {
+	switch status {
+	case "staged", "risk_accepted":
+		tags := []ec2types.Tag{
+			{Key: aws.String("pipeline:approved"), Value: aws.String("true")},
+			{Key: aws.String("pipeline:env"), Value: aws.String("nonprod")},
+		}
+		if reviewer != "" {
+			tags = append(tags, ec2types.Tag{
+				Key: aws.String("pipeline:risk-accepted-by"), Value: aws.String(reviewer),
+			})
+		}
+		return tags
+	case "rejected":
+		tags := []ec2types.Tag{
+			{Key: aws.String("pipeline:status"), Value: aws.String("rejected")},
+		}
+		if reviewer != "" {
+			tags = append(tags, ec2types.Tag{
+				Key: aws.String("pipeline:rejected-by"), Value: aws.String(reviewer),
+			})
+		}
+		return tags
+	default: // gate_failed, review_timeout
+		return []ec2types.Tag{
+			{Key: aws.String("pipeline:status"), Value: aws.String(status)},
+			{Key: aws.String("pipeline:blocking-cves"), Value: aws.String(fmt.Sprintf("%d", len(gate.Blocking)))},
+			{Key: aws.String("pipeline:cve-critical"), Value: aws.String(fmt.Sprintf("%d", gate.Counts.Critical))},
+			{Key: aws.String("pipeline:cve-high"), Value: aws.String(fmt.Sprintf("%d", gate.Counts.High))},
+		}
+	}
 }
 
 func truncate(s string, maxLen int) string {
