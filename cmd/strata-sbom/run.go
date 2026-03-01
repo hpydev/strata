@@ -48,14 +48,6 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		logger.SetLevel(log.InfoLevel)
 	}
 
-	// Validate required flags.
-	if cfg.SubnetID == "" {
-		return fmt.Errorf("--subnet-id is required")
-	}
-	if cfg.IAMInstanceProfile == "" {
-		return fmt.Errorf("--iam-instance-profile is required")
-	}
-
 	// Context with graceful shutdown on SIGINT/SIGTERM.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -93,6 +85,14 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		}
 		fmt.Println(string(data))
 		return nil
+	}
+
+	// Validate required flags (not needed for dry run).
+	if cfg.SubnetID == "" {
+		return fmt.Errorf("--subnet-id is required")
+	}
+	if cfg.IAMInstanceProfile == "" {
+		return fmt.Errorf("--iam-instance-profile is required")
 	}
 
 	// Connect to Temporal.
