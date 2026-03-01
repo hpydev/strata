@@ -10,6 +10,7 @@ infra/trino-config/catalog/ami_lake.properties
 # Build output
 /dist/
 /strata-review
+/strata-sbom
 
 # Worktrees
 .worktrees/
