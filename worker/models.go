@@ -280,15 +280,11 @@ type ReviewCancelSignal struct {
 
 // EvaluateGateInputV2 is the input for the v2 evaluate_gate activity.
 type EvaluateGateInputV2 struct {
-	BuildID    string `json:"build_id"`
-	AMIID      string `json:"ami_id"`
-	GrypeS3URI string `json:"grype_s3_uri"`
-	SBOMS3URI  string `json:"sbom_s3_uri"`
-	Bucket     string `json:"bucket"`
+	BuildID string `json:"build_id"`
+	AMIID   string `json:"ami_id"`
 }
 
 // PersistExceptionsInputV2 is the input for the v2 persist_exceptions activity.
 type PersistExceptionsInputV2 struct {
 	BuildID string `json:"build_id"`
-	Bucket  string `json:"bucket"`
 }

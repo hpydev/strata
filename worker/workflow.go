@@ -119,10 +119,8 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 	for {
 		// (a) Execute EvaluateGate.
 		err = workflow.ExecuteActivity(gateCtx, "EvaluateGate", EvaluateGateInputV2{
-			BuildID:   buildID,
-			AMIID:     buildResult.AMIID,
-			SBOMS3URI: buildResult.SBOMS3URI,
-			Bucket:    "", // derived at runtime
+			BuildID: buildID,
+			AMIID:   buildResult.AMIID,
 		}).Get(ctx, &gateReport)
 		if err != nil {
 			return PipelineResult{}, err
@@ -130,7 +128,7 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 		logger.Info("Gate evaluated", "passed", gateReport.Passed)
 
 		// (b) Save gate report to S3.
-		err = workflow.ExecuteActivity(saveCtx, "SaveGateReport", gateReport, "").Get(ctx, nil)
+		err = workflow.ExecuteActivity(saveCtx, "SaveGateReport", gateReport).Get(ctx, nil)
 		if err != nil {
 			return PipelineResult{}, err
 		}
@@ -145,7 +143,7 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 		// (e) Set review status to awaiting_review.
 		reviewStatus = ReviewStatus{
 			Status:       "awaiting_review",
-			BlockingCVEs: countBlocking(gateReport),
+			BlockingCVEs: countBlockingCVEs(gateReport),
 			WaitingSince: workflow.Now(ctx).UTC().Format(time.RFC3339),
 		}
 
@@ -217,7 +215,6 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 		logger.Info("Review accepted, persisting exceptions", "reviewer", acceptSignal.Reviewer)
 		err = workflow.ExecuteActivity(persistCtx, "PersistExceptions", PersistExceptionsInputV2{
 			BuildID: buildID,
-			Bucket:  "", // derived at runtime
 		}).Get(ctx, nil)
 		if err != nil {
 			return PipelineResult{}, err
@@ -267,16 +264,4 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 	}, nil
 }
 
-// countBlocking returns the number of blocking CVEs in a gate report.
-func countBlocking(report GateReport) int {
-	count := 0
-	for _, action := range report.Actions {
-		if action.Blocking {
-			for _, m := range action.Modules {
-				count += len(m.CVEs)
-			}
-		}
-	}
-	return count
-}
 

@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS package_exception (
     reviewer        TEXT NOT NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     build_id        TEXT,
-    UNIQUE(package_type, package_name, expires, reviewer)
+    UNIQUE(package_type, package_name)
 );
 
 CREATE TABLE IF NOT EXISTS exception_cve_coverage (

@@ -235,10 +235,12 @@ func (a *Activities) ScanSBOM(ctx context.Context, input ScanSBOMInput) (ScanSBO
 // EvaluateGate downloads Grype results and SBOM from S3, loads exceptions from
 // PostgreSQL, and produces a full GateReport with package-level actions.
 func (a *Activities) EvaluateGate(ctx context.Context, input EvaluateGateInputV2) (GateReport, error) {
+	bucket := a.Config.SBOMBucket
+
 	// Download Grype results from S3
 	grypeKey := fmt.Sprintf("%s/grype-results.json", input.BuildID)
 	grypeResp, err := a.S3Client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(input.Bucket),
+		Bucket: aws.String(bucket),
 		Key:    aws.String(grypeKey),
 	})
 	if err != nil {
@@ -256,9 +258,9 @@ func (a *Activities) EvaluateGate(ctx context.Context, input EvaluateGateInputV2
 	}
 
 	// Download and parse SBOM
-	sbomKey := strings.TrimPrefix(input.SBOMS3URI, "s3://"+input.Bucket+"/")
+	sbomKey := fmt.Sprintf("%s/sbom.cdx.json", input.BuildID)
 	sbomResp, err := a.S3Client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(input.Bucket),
+		Bucket: aws.String(bucket),
 		Key:    aws.String(sbomKey),
 	})
 	if err != nil {
@@ -318,14 +320,14 @@ func (a *Activities) LoadActiveExceptions(ctx context.Context) ([]PackageExcepti
 }
 
 // SaveGateReport serializes a GateReport to JSON and uploads it to S3.
-func (a *Activities) SaveGateReport(ctx context.Context, report GateReport, bucket string) error {
+func (a *Activities) SaveGateReport(ctx context.Context, report GateReport) error {
 	data, err := json.Marshal(report)
 	if err != nil {
 		return fmt.Errorf("marshaling gate report: %w", err)
 	}
 	key := fmt.Sprintf("%s/gate-report.json", report.BuildID)
 	_, err = a.S3Client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket:      aws.String(bucket),
+		Bucket:      aws.String(a.Config.SBOMBucket),
 		Key:         aws.String(key),
 		Body:        bytes.NewReader(data),
 		ContentType: aws.String("application/json"),
@@ -535,9 +537,10 @@ func (a *Activities) PersistExceptions(ctx context.Context, input PersistExcepti
 	logger := activity.GetLogger(ctx)
 
 	// 1. Download exceptions.json from S3: {buildID}/exceptions.json
+	bucket := a.Config.SBOMBucket
 	excKey := fmt.Sprintf("%s/exceptions.json", input.BuildID)
 	resp, err := a.S3Client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(input.Bucket),
+		Bucket: aws.String(bucket),
 		Key:    aws.String(excKey),
 	})
 	if err != nil {
@@ -573,11 +576,17 @@ func (a *Activities) PersistExceptions(ctx context.Context, input PersistExcepti
 	var exceptionRows []PackageExceptionRow
 	var coverageRows []ExceptionCVECoverageRow
 
-	// 5. For each exception, upsert and collect Parquet rows
+	// 5. Wrap all inserts in a transaction for atomicity
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
 	for _, exc := range file.Exceptions {
 		// 5a. INSERT INTO package_exception ... ON CONFLICT DO UPDATE
 		var exceptionID string
-		err := conn.QueryRow(ctx, `
+		err := tx.QueryRow(ctx, `
 			INSERT INTO package_exception
 				(package_type, package_name, reason, expires, reviewer, build_id)
 			VALUES ($1, $2, $3, $4::date, $5, $6)
@@ -607,7 +616,7 @@ func (a *Activities) PersistExceptions(ctx context.Context, input PersistExcepti
 		// 5b. For each CVE in cves_covered, insert coverage row
 		for _, cve := range exc.CVEsCovered {
 			var coverageID string
-			err := conn.QueryRow(ctx, `
+			err := tx.QueryRow(ctx, `
 				INSERT INTO exception_cve_coverage
 					(exception_id, cve_id, severity, package_version, fixed_version, has_fix)
 				VALUES ($1::uuid, $2, $3, $4, $5, $6)
@@ -635,11 +644,15 @@ func (a *Activities) PersistExceptions(ctx context.Context, input PersistExcepti
 		}
 	}
 
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("committing transaction: %w", err)
+	}
+
 	// 6. Upload Parquet to S3 (both tables)
-	if err := UploadPackageExceptionParquet(ctx, a.S3Client, exceptionRows, input.Bucket); err != nil {
+	if err := UploadPackageExceptionParquet(ctx, a.S3Client, exceptionRows, bucket); err != nil {
 		return fmt.Errorf("uploading package exception parquet: %w", err)
 	}
-	if err := UploadExceptionCVECoverageParquet(ctx, a.S3Client, coverageRows, input.Bucket); err != nil {
+	if err := UploadExceptionCVECoverageParquet(ctx, a.S3Client, coverageRows, bucket); err != nil {
 		return fmt.Errorf("uploading exception CVE coverage parquet: %w", err)
 	}
 

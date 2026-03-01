@@ -65,7 +65,7 @@ func TestAMIPipelineWorkflow_IterativeGate_PassOnFirstEval(t *testing.T) {
 	setupCommonMocks(env)
 
 	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(passingGateReport(), nil)
-	env.OnActivity("SaveGateReport", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity("SaveGateReport", mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity("WriteMetadata", mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity("UpdateKarpenter", mock.Anything, mock.Anything).Return(nil)
 
@@ -105,7 +105,7 @@ func TestAMIPipelineWorkflow_IterativeGate_AcceptAndReEval(t *testing.T) {
 		},
 	)
 
-	env.OnActivity("SaveGateReport", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity("SaveGateReport", mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity("PersistExceptions", mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity("WriteMetadata", mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity("UpdateKarpenter", mock.Anything, mock.Anything).Return(nil)
@@ -146,7 +146,7 @@ func TestAMIPipelineWorkflow_IterativeGate_CancelPreservesExceptions(t *testing.
 	setupCommonMocks(env)
 
 	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(failingGateReport(), nil)
-	env.OnActivity("SaveGateReport", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity("SaveGateReport", mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity("WriteMetadata", mock.Anything, mock.Anything).Return(nil)
 
 	// Send cancel signal after workflow starts waiting.
@@ -179,7 +179,7 @@ func TestAMIPipelineWorkflow_IterativeGate_Timeout(t *testing.T) {
 	setupCommonMocks(env)
 
 	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(failingGateReport(), nil)
-	env.OnActivity("SaveGateReport", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity("SaveGateReport", mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity("WriteMetadata", mock.Anything, mock.Anything).Return(nil)
 
 	// No signal sent — let the 24h timer fire.

@@ -5,6 +5,7 @@ import "time"
 // --- Gate report types (mirrors worker's gate-report.json) ---
 
 // GateReport is the gate evaluation output downloaded from S3.
+// Note: Findings field is intentionally omitted — strata-review only needs Actions.
 type GateReport struct {
 	BuildID           string                    `json:"build_id"`
 	AMIID             string                    `json:"ami_id"`

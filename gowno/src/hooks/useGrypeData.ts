@@ -30,7 +30,7 @@ function normalizeSeverity(s: string): Severity {
 function mapPackageType(t: string): SystemPackageType {
   const map: Record<string, SystemPackageType> = {
     rpm: 'rpm', pip: 'pip', kernel: 'kernel',
-    'standalone-binary': 'standalone-binary',
+    binary: 'standalone-binary', 'standalone-binary': 'standalone-binary',
   }
   return map[t] ?? 'standalone-binary'
 }
