@@ -34,6 +34,8 @@ func buildReviewArtifact(
 		})
 	}
 
+	logger.Debug("audit artifact built", "decision", decision, "cvesReviewed", len(reviewed), "exceptions", len(exceptions))
+
 	return ReviewArtifact{
 		WorkflowID:   workflowID,
 		BuildID:      buildID,
@@ -61,6 +63,7 @@ func uploadAuditArtifact(ctx context.Context, client *s3.Client, bucket, buildID
 	checksumB64 := base64.StdEncoding.EncodeToString(hash[:])
 
 	key := fmt.Sprintf("%s/review-artifact.json", buildID)
+	logger.Debug("audit artifact uploading", "bucket", bucket, "key", key, "bytes", len(data))
 	_, err = client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:            aws.String(bucket),
 		Key:               aws.String(key),
@@ -71,6 +74,7 @@ func uploadAuditArtifact(ctx context.Context, client *s3.Client, bucket, buildID
 	if err != nil {
 		return fmt.Errorf("uploading audit artifact to s3://%s/%s: %w", bucket, key, err)
 	}
+	logger.Debug("audit artifact uploaded", "bucket", bucket, "key", key)
 
 	return nil
 }

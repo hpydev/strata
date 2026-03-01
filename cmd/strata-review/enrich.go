@@ -17,6 +17,7 @@ func parseGrypeResults(path string) (*GrypeOutput, error) {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("parsing grype results: %w", err)
 	}
+	logger.Debug("grype results parsed", "matches", len(out.Matches))
 	return &out, nil
 }
 
@@ -30,6 +31,7 @@ func parseSBOM(path string) (*SBOM, error) {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("parsing SBOM: %w", err)
 	}
+	logger.Debug("sbom parsed", "components", len(out.Components), "dependencies", len(out.Dependencies))
 	return &out, nil
 }
 
@@ -52,6 +54,8 @@ func enrichFindings(blocking []Finding, grype *GrypeOutput, sbom *SBOM) []Enrich
 		}
 	}
 
+	logger.Debug("grype index built", "entries", len(grypeIndex))
+
 	// Index SBOM components by purl (strip version qualifiers for fuzzy match).
 	sbomByPURL := make(map[string]*SBOMComponent)
 	// Also index by name+version for fallback when PURL is unavailable.
@@ -66,6 +70,8 @@ func enrichFindings(blocking []Finding, grype *GrypeOutput, sbom *SBOM) []Enrich
 			sbomByNameVer[nameVersion{c.Name, c.Version}] = c
 		}
 	}
+
+	logger.Debug("sbom index built", "byPURL", len(sbomByPURL), "byNameVersion", len(sbomByNameVer))
 
 	// Build reverse dependency map: component bom-ref -> list of component names that depend on it.
 	reverseDeps := make(map[string][]string)
@@ -85,6 +91,8 @@ func enrichFindings(blocking []Finding, grype *GrypeOutput, sbom *SBOM) []Enrich
 			}
 		}
 	}
+
+	logger.Debug("reverse deps built", "entries", len(reverseDeps))
 
 	var enriched []EnrichedFinding
 	for _, f := range blocking {
@@ -136,6 +144,7 @@ func enrichFindings(blocking []Finding, grype *GrypeOutput, sbom *SBOM) []Enrich
 		enriched = append(enriched, ef)
 	}
 
+	logger.Debug("enrichment complete", "input", len(blocking), "output", len(enriched))
 	return enriched
 }
 

@@ -19,6 +19,8 @@ func discoverPendingReviews(ctx context.Context, c client.Client) ([]PendingRevi
 		return nil, fmt.Errorf("listing workflows: %w", err)
 	}
 
+	logger.Debug("workflow list query returned", "count", len(resp.Executions))
+
 	var pending []PendingReview
 	for _, exec := range resp.Executions {
 		wfID := exec.Execution.WorkflowId
@@ -27,12 +29,15 @@ func discoverPendingReviews(ctx context.Context, c client.Client) ([]PendingRevi
 		// Query review-status.
 		statusResp, err := c.QueryWorkflow(ctx, wfID, runID, "review-status")
 		if err != nil {
+			logger.Debug("review-status query failed", "workflow", wfID, "err", err)
 			continue // skip workflows that don't support this query (pre-upgrade)
 		}
 		var status ReviewStatus
 		if err := statusResp.Get(&status); err != nil {
+			logger.Debug("review-status decode failed", "workflow", wfID, "err", err)
 			continue
 		}
+		logger.Debug("review-status queried", "workflow", wfID, "status", status.Status)
 		if status.Status != "awaiting_review" {
 			continue
 		}
@@ -40,20 +45,24 @@ func discoverPendingReviews(ctx context.Context, c client.Client) ([]PendingRevi
 		// Query build-context.
 		ctxResp, err := c.QueryWorkflow(ctx, wfID, runID, "build-context")
 		if err != nil {
+			logger.Debug("build-context query failed", "workflow", wfID, "err", err)
 			continue
 		}
 		var bc BuildContext
 		if err := ctxResp.Get(&bc); err != nil {
+			logger.Debug("build-context decode failed", "workflow", wfID, "err", err)
 			continue
 		}
 
 		// Query gate-result.
 		gateResp, err := c.QueryWorkflow(ctx, wfID, runID, "gate-result")
 		if err != nil {
+			logger.Debug("gate-result query failed", "workflow", wfID, "err", err)
 			continue
 		}
 		var gate GateResult
 		if err := gateResp.Get(&gate); err != nil {
+			logger.Debug("gate-result decode failed", "workflow", wfID, "err", err)
 			continue
 		}
 

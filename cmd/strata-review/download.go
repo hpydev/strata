@@ -14,6 +14,7 @@ import (
 
 // downloadFromS3 downloads a file from S3 to a local path and returns its SHA256 hash.
 func downloadFromS3(ctx context.Context, client *s3.Client, bucket, key, localPath string) (string, error) {
+	logger.Debug("s3 download starting", "bucket", bucket, "key", key)
 	resp, err := client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
@@ -31,6 +32,8 @@ func downloadFromS3(ctx context.Context, client *s3.Client, bucket, key, localPa
 	data := buf.Bytes()
 	hash := sha256.Sum256(data)
 	hashHex := fmt.Sprintf("%x", hash)
+
+	logger.Debug("s3 download complete", "bucket", bucket, "key", key, "bytes", len(data), "sha256", hashHex)
 
 	if err := os.WriteFile(localPath, data, 0644); err != nil {
 		return "", fmt.Errorf("writing %s: %w", localPath, err)
@@ -56,5 +59,6 @@ func parseBucketAndKey(s3URI string) (bucket, key string, err error) {
 	if len(parts) != 2 {
 		return "", "", fmt.Errorf("invalid S3 URI: %s", s3URI)
 	}
+	logger.Debug("s3 uri parsed", "bucket", parts[0], "key", parts[1])
 	return parts[0], parts[1], nil
 }
