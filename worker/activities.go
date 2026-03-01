@@ -364,8 +364,8 @@ func (a *Activities) WriteMetadata(ctx context.Context, input WriteMetadataInput
 			cve_critical=EXCLUDED.cve_critical, cve_high=EXCLUDED.cve_high,
 			cve_medium=EXCLUDED.cve_medium, cve_low=EXCLUDED.cve_low`,
 		input.BuildID, input.OSFamily, input.AMIID, status, input.SBOMS3URI,
-		input.GateResult.Counts.Critical, input.GateResult.Counts.High,
-		input.GateResult.Counts.Medium, input.GateResult.Counts.Low,
+		input.GateReport.Counts.Critical, input.GateReport.Counts.High,
+		input.GateReport.Counts.Medium, input.GateReport.Counts.Low,
 	)
 	if err != nil {
 		return fmt.Errorf("inserting image_record: %w", err)
@@ -383,7 +383,7 @@ func (a *Activities) WriteMetadata(ctx context.Context, input WriteMetadataInput
 
 	// 2. S3 Parquet (Trino tier)
 	var vulnRows []VulnSnapshotRow
-	for _, f := range input.GateResult.Findings {
+	for _, f := range input.GateReport.Findings {
 		vulnRows = append(vulnRows, VulnSnapshotRow{
 			SnapshotID:     f.SnapshotID,
 			BuildID:        input.BuildID,
@@ -415,7 +415,7 @@ func (a *Activities) WriteMetadata(ctx context.Context, input WriteMetadataInput
 	}
 
 	// Tag AMI based on outcome
-	tags := amiTagsForStatus(status, input.Reviewer, input.GateResult)
+	tags := amiTagsForStatus(status, input.Reviewer, input.GateReport)
 	if len(tags) > 0 {
 		_, err := a.EC2Client.CreateTags(ctx, &ec2.CreateTagsInput{
 			Resources: []string{input.AMIID},
@@ -481,7 +481,7 @@ func (a *Activities) UpdateKarpenter(ctx context.Context, input UpdateKarpenterI
 }
 
 // amiTagsForStatus returns the EC2 tags to apply based on pipeline outcome.
-func amiTagsForStatus(status, reviewer string, gate GateResult) []ec2types.Tag {
+func amiTagsForStatus(status, reviewer string, gate GateReport) []ec2types.Tag {
 	switch status {
 	case "staged", "risk_accepted":
 		tags := []ec2types.Tag{
@@ -505,13 +505,27 @@ func amiTagsForStatus(status, reviewer string, gate GateResult) []ec2types.Tag {
 		}
 		return tags
 	default: // gate_failed, review_timeout
+		blockingCVEs := countBlockingCVEs(gate)
 		return []ec2types.Tag{
 			{Key: aws.String("pipeline:status"), Value: aws.String(status)},
-			{Key: aws.String("pipeline:blocking-cves"), Value: aws.String(fmt.Sprintf("%d", len(gate.Blocking)))},
+			{Key: aws.String("pipeline:blocking-cves"), Value: aws.String(fmt.Sprintf("%d", blockingCVEs))},
 			{Key: aws.String("pipeline:cve-critical"), Value: aws.String(fmt.Sprintf("%d", gate.Counts.Critical))},
 			{Key: aws.String("pipeline:cve-high"), Value: aws.String(fmt.Sprintf("%d", gate.Counts.High))},
 		}
 	}
+}
+
+// countBlockingCVEs counts the total number of blocking CVEs across all actions in a GateReport.
+func countBlockingCVEs(report GateReport) int {
+	count := 0
+	for _, action := range report.Actions {
+		if action.Blocking {
+			for _, m := range action.Modules {
+				count += len(m.CVEs)
+			}
+		}
+	}
+	return count
 }
 
 // PersistExceptions downloads an exceptions file from S3 (uploaded by strata-review),

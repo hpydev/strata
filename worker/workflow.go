@@ -192,12 +192,11 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 				StartToCloseTimeout: 10 * time.Minute,
 				RetryPolicy:         standardRetry,
 			})
-			gateResult := buildGateResult(gateReport)
 			err = workflow.ExecuteActivity(metaCtx, "WriteMetadata", WriteMetadataInput{
 				BuildID:    buildID,
 				AMIID:      buildResult.AMIID,
 				OSFamily:   osFamily,
-				GateResult: gateResult,
+				GateReport: gateReport,
 				SBOMS3URI:  buildResult.SBOMS3URI,
 				Status:     status,
 				Reviewer:   cancelSignal.Reviewer,
@@ -232,12 +231,11 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 		StartToCloseTimeout: 10 * time.Minute,
 		RetryPolicy:         standardRetry,
 	})
-	gateResult := buildGateResult(gateReport)
 	err = workflow.ExecuteActivity(metadataCtx, "WriteMetadata", WriteMetadataInput{
 		BuildID:    buildID,
 		AMIID:      buildResult.AMIID,
 		OSFamily:   osFamily,
-		GateResult: gateResult,
+		GateReport: gateReport,
 		SBOMS3URI:  buildResult.SBOMS3URI,
 		Status:     "staged",
 	}).Get(ctx, nil)
@@ -282,27 +280,3 @@ func countBlocking(report GateReport) int {
 	return count
 }
 
-// buildGateResult converts a GateReport to a GateResult for WriteMetadata.
-func buildGateResult(report GateReport) GateResult {
-	var blockingFindings []Finding
-	for _, action := range report.Actions {
-		if action.Blocking {
-			for _, m := range action.Modules {
-				for _, cve := range m.CVEs {
-					blockingFindings = append(blockingFindings, Finding{
-						CVEID:    cve.ID,
-						Severity: cve.Severity,
-						HasFix:   cve.HasFix,
-						State:    cve.State,
-					})
-				}
-			}
-		}
-	}
-	return GateResult{
-		Passed:   report.Passed,
-		Blocking: blockingFindings,
-		Counts:   report.Counts,
-		Findings: report.Findings,
-	}
-}

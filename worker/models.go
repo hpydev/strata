@@ -37,12 +37,6 @@ type ScanSBOMOutput struct {
 	Findings []Finding `json:"findings"`
 }
 
-// EvaluateGateInput is the input for the evaluate_gate activity.
-type EvaluateGateInput struct {
-	BuildID  string    `json:"build_id"`
-	Findings []Finding `json:"findings"`
-}
-
 // CVECounts holds counts by severity level.
 type CVECounts struct {
 	Critical int `json:"CRITICAL"`
@@ -52,20 +46,12 @@ type CVECounts struct {
 	Unknown  int `json:"UNKNOWN"`
 }
 
-// GateResult is the output from the evaluate_gate activity.
-type GateResult struct {
-	Passed   bool      `json:"passed"`
-	Blocking []Finding `json:"blocking"`
-	Counts   CVECounts `json:"counts"`
-	Findings []Finding `json:"findings"`
-}
-
 // WriteMetadataInput is the input for the write_metadata activity.
 type WriteMetadataInput struct {
 	BuildID    string     `json:"build_id"`
 	AMIID      string     `json:"ami_id"`
 	OSFamily   string     `json:"os_family"`
-	GateResult GateResult `json:"gate_result"`
+	GateReport GateReport `json:"gate_report"`
 	SBOMS3URI  string     `json:"sbom_s3_uri"`
 	Status     string     `json:"status"`
 	Reviewer   string     `json:"reviewer"`
@@ -84,18 +70,6 @@ type PipelineResult struct {
 	AMIID      string    `json:"ami_id"`
 	GatePassed bool      `json:"gate_passed"`
 	CVECounts  CVECounts `json:"cve_counts"`
-}
-
-// CVEException represents a single entry in the exceptions list.
-type CVEException struct {
-	CVEID   string `json:"cve_id"`
-	Reason  string `json:"reason"`
-	Expires string `json:"expires"`
-}
-
-// ExceptionsFile is the top-level structure of exceptions.json.
-type ExceptionsFile struct {
-	Exceptions []CVEException `json:"exceptions"`
 }
 
 // VulnSnapshotRow is a single row written to the Parquet vulnerability snapshot table.
@@ -133,26 +107,6 @@ type Config struct {
 	DatabaseURL     string
 	EKSClusterName  string
 	TemporalAddress string
-}
-
-// ReviewAcceptSignal is the payload sent via the "review-accept" Temporal signal.
-type ReviewAcceptSignal struct {
-	Reviewer   string            `json:"reviewer"`
-	Exceptions []ReviewException `json:"exceptions"`
-}
-
-// ReviewException is a per-CVE decision made during human review.
-type ReviewException struct {
-	CVEID   string `json:"cveId"`
-	Reason  string `json:"reason"`
-	Expires string `json:"expires"`
-	Persist bool   `json:"persist"`
-}
-
-// ReviewRejectSignal is the payload sent via the "review-reject" Temporal signal.
-type ReviewRejectSignal struct {
-	Reviewer string `json:"reviewer"`
-	Reason   string `json:"reason"`
 }
 
 // ReviewStatus is returned by the "review-status" query handler.

@@ -17,7 +17,7 @@ func TestAmiTagsForStatus(t *testing.T) {
 		name     string
 		status   string
 		reviewer string
-		gate     GateResult
+		gate     GateReport
 		wantTag  string
 		wantVal  string
 	}{
@@ -48,9 +48,19 @@ func TestAmiTagsForStatus(t *testing.T) {
 			wantVal: "review_timeout",
 		},
 		{
-			name:    "gate_failed uses status tag",
-			status:  "gate_failed",
-			gate:    GateResult{Blocking: []Finding{{CVEID: "CVE-1"}}, Counts: CVECounts{Critical: 1}},
+			name:   "gate_failed uses status tag",
+			status: "gate_failed",
+			gate: GateReport{
+				Counts: CVECounts{Critical: 1},
+				Actions: []PackageAction{
+					{
+						Blocking: true,
+						Modules: []VulnerableModule{
+							{CVEs: []CVEInfo{{ID: "CVE-1", Severity: "CRITICAL"}}},
+						},
+					},
+				},
+			},
 			wantTag: "pipeline:status",
 			wantVal: "gate_failed",
 		},
