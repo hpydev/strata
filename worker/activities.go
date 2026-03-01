@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -222,69 +223,117 @@ func (a *Activities) ScanSBOM(ctx context.Context, input ScanSBOMInput) (ScanSBO
 		return ScanSBOMOutput{}, fmt.Errorf("uploading grype results to S3: %w", err)
 	}
 
-	// Parse Grype JSON output
-	var grypeResult struct {
-		Matches []struct {
-			Vulnerability struct {
-				ID       string `json:"id"`
-				Severity string `json:"severity"`
-				Fix      struct {
-					Versions []string `json:"versions"`
-				} `json:"fix"`
-			} `json:"vulnerability"`
-			Artifact struct {
-				Name    string `json:"name"`
-				Version string `json:"version"`
-			} `json:"artifact"`
-		} `json:"matches"`
-	}
-	if err := json.Unmarshal(grypeOutput, &grypeResult); err != nil {
+	findings, err := parseGrypeJSON(grypeOutput)
+	if err != nil {
 		return ScanSBOMOutput{}, fmt.Errorf("parsing grype output: %w", err)
-	}
-
-	var findings []Finding
-	for _, match := range grypeResult.Matches {
-		fixedVersion := ""
-		hasFix := len(match.Vulnerability.Fix.Versions) > 0
-		if hasFix {
-			fixedVersion = match.Vulnerability.Fix.Versions[0]
-		}
-		findings = append(findings, Finding{
-			SnapshotID:     uuid.New().String(),
-			CVEID:          match.Vulnerability.ID,
-			Severity:       strings.ToUpper(match.Vulnerability.Severity),
-			PackageName:    match.Artifact.Name,
-			PackageVersion: match.Artifact.Version,
-			FixedVersion:   fixedVersion,
-			HasFix:         hasFix,
-			State:          "active",
-		})
 	}
 
 	logger.Info("Scan complete", "findings", len(findings))
 	return ScanSBOMOutput{Findings: findings}, nil
 }
 
-// EvaluateGate reads the exception list and evaluates the quality gate.
-func (a *Activities) EvaluateGate(ctx context.Context, input EvaluateGateInput) (GateResult, error) {
-	logger := activity.GetLogger(ctx)
-
-	data, err := os.ReadFile("worker/exceptions.json")
+// EvaluateGate downloads Grype results and SBOM from S3, loads exceptions from
+// PostgreSQL, and produces a full GateReport with package-level actions.
+func (a *Activities) EvaluateGate(ctx context.Context, input EvaluateGateInputV2) (GateReport, error) {
+	// Download Grype results from S3
+	grypeKey := fmt.Sprintf("%s/grype-results.json", input.BuildID)
+	grypeResp, err := a.S3Client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(input.Bucket),
+		Key:    aws.String(grypeKey),
+	})
 	if err != nil {
-		return GateResult{}, fmt.Errorf("reading exceptions.json: %w", err)
+		return GateReport{}, fmt.Errorf("downloading grype results: %w", err)
 	}
-	var exceptionsFile ExceptionsFile
-	if err := json.Unmarshal(data, &exceptionsFile); err != nil {
-		return GateResult{}, fmt.Errorf("parsing exceptions.json: %w", err)
+	grypeData, err := io.ReadAll(grypeResp.Body)
+	grypeResp.Body.Close()
+	if err != nil {
+		return GateReport{}, fmt.Errorf("reading grype results: %w", err)
 	}
 
-	result := EvaluateFindings(input.Findings, exceptionsFile.Exceptions)
-	logger.Info("Gate evaluated",
-		"passed", result.Passed,
-		"blocking", len(result.Blocking),
-		"counts", result.Counts)
+	findings, err := parseGrypeJSON(grypeData)
+	if err != nil {
+		return GateReport{}, fmt.Errorf("parsing grype results: %w", err)
+	}
 
-	return result, nil
+	// Download and parse SBOM
+	sbomKey := strings.TrimPrefix(input.SBOMS3URI, "s3://"+input.Bucket+"/")
+	sbomResp, err := a.S3Client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(input.Bucket),
+		Key:    aws.String(sbomKey),
+	})
+	if err != nil {
+		return GateReport{}, fmt.Errorf("downloading SBOM: %w", err)
+	}
+	sbomData, err := io.ReadAll(sbomResp.Body)
+	sbomResp.Body.Close()
+	if err != nil {
+		return GateReport{}, fmt.Errorf("reading SBOM: %w", err)
+	}
+
+	doc, err := ParseSBOM(sbomData)
+	if err != nil {
+		return GateReport{}, fmt.Errorf("parsing SBOM: %w", err)
+	}
+
+	// Load active exceptions from PostgreSQL
+	exceptions, err := a.LoadActiveExceptions(ctx)
+	if err != nil {
+		return GateReport{}, fmt.Errorf("loading exceptions: %w", err)
+	}
+
+	report := EvaluateGateReport(input.BuildID, input.AMIID, findings, exceptions, doc)
+	return report, nil
+}
+
+// LoadActiveExceptions reads all non-expired package exceptions from PostgreSQL.
+func (a *Activities) LoadActiveExceptions(ctx context.Context) ([]PackageException, error) {
+	db, err := pgx.Connect(ctx, a.Config.DatabaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to database: %w", err)
+	}
+	defer db.Close(ctx)
+
+	rows, err := db.Query(ctx, `
+		SELECT id, package_type, package_name, reason,
+		       expires::text, reviewer, created_at::text, COALESCE(build_id, '')
+		FROM package_exception
+		WHERE expires >= CURRENT_DATE
+		ORDER BY created_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("querying exceptions: %w", err)
+	}
+	defer rows.Close()
+
+	var exceptions []PackageException
+	for rows.Next() {
+		var e PackageException
+		if err := rows.Scan(&e.ID, &e.PackageType, &e.PackageName, &e.Reason,
+			&e.Expires, &e.Reviewer, &e.CreatedAt, &e.BuildID); err != nil {
+			return nil, fmt.Errorf("scanning exception row: %w", err)
+		}
+		exceptions = append(exceptions, e)
+	}
+	return exceptions, rows.Err()
+}
+
+// SaveGateReport serializes a GateReport to JSON and uploads it to S3.
+func (a *Activities) SaveGateReport(ctx context.Context, report GateReport, bucket string) error {
+	data, err := json.Marshal(report)
+	if err != nil {
+		return fmt.Errorf("marshaling gate report: %w", err)
+	}
+	key := fmt.Sprintf("%s/gate-report.json", report.BuildID)
+	_, err = a.S3Client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:      aws.String(bucket),
+		Key:         aws.String(key),
+		Body:        bytes.NewReader(data),
+		ContentType: aws.String("application/json"),
+	})
+	if err != nil {
+		return fmt.Errorf("uploading gate report to S3: %w", err)
+	}
+	return nil
 }
 
 // WriteMetadata dual-writes to PostgreSQL (hot tier) and S3 Parquet (Trino tier).
@@ -508,6 +557,48 @@ type PersistExceptionsInput struct {
 // PersistExceptions appends reviewer-approved exceptions to the exceptions.json file.
 func (a *Activities) PersistExceptions(ctx context.Context, input PersistExceptionsInput) error {
 	return persistExceptionsToFile("worker/exceptions.json", input.Exceptions)
+}
+
+// parseGrypeJSON parses Grype JSON output into a slice of Finding structs.
+func parseGrypeJSON(data []byte) ([]Finding, error) {
+	var grypeResult struct {
+		Matches []struct {
+			Vulnerability struct {
+				ID       string `json:"id"`
+				Severity string `json:"severity"`
+				Fix      struct {
+					Versions []string `json:"versions"`
+				} `json:"fix"`
+			} `json:"vulnerability"`
+			Artifact struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"artifact"`
+		} `json:"matches"`
+	}
+	if err := json.Unmarshal(data, &grypeResult); err != nil {
+		return nil, fmt.Errorf("parsing grype JSON: %w", err)
+	}
+
+	var findings []Finding
+	for _, match := range grypeResult.Matches {
+		fixedVersion := ""
+		hasFix := len(match.Vulnerability.Fix.Versions) > 0
+		if hasFix {
+			fixedVersion = match.Vulnerability.Fix.Versions[0]
+		}
+		findings = append(findings, Finding{
+			SnapshotID:     uuid.New().String(),
+			CVEID:          match.Vulnerability.ID,
+			Severity:       strings.ToUpper(match.Vulnerability.Severity),
+			PackageName:    match.Artifact.Name,
+			PackageVersion: match.Artifact.Version,
+			FixedVersion:   fixedVersion,
+			HasFix:         hasFix,
+			State:          "active",
+		})
+	}
+	return findings, nil
 }
 
 func truncate(s string, maxLen int) string {

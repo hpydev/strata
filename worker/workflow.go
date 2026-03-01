@@ -30,10 +30,10 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 		return PipelineResult{}, err
 	}
 
-	// Register gate-result query handler.
-	var gateResult GateResult
-	err = workflow.SetQueryHandler(ctx, "gate-result", func() (GateResult, error) {
-		return gateResult, nil
+	// Register gate-result query handler (returns full GateReport).
+	var gateReport GateReport
+	err = workflow.SetQueryHandler(ctx, "gate-result", func() (GateReport, error) {
+		return gateReport, nil
 	})
 	if err != nil {
 		return PipelineResult{}, err
@@ -104,14 +104,39 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 		StartToCloseTimeout: 5 * time.Minute,
 		RetryPolicy:         noRetry,
 	})
-	err = workflow.ExecuteActivity(gateCtx, "EvaluateGate", EvaluateGateInput{
-		BuildID:  buildID,
-		Findings: scanResult.Findings,
-	}).Get(ctx, &gateResult)
+	err = workflow.ExecuteActivity(gateCtx, "EvaluateGate", EvaluateGateInputV2{
+		BuildID:   buildID,
+		AMIID:     buildResult.AMIID,
+		SBOMS3URI: buildResult.SBOMS3URI,
+		Bucket:    "", // derived at runtime
+	}).Get(ctx, &gateReport)
 	if err != nil {
 		return PipelineResult{}, err
 	}
-	logger.Info("Gate evaluated", "passed", gateResult.Passed)
+	logger.Info("Gate evaluated", "passed", gateReport.Passed)
+
+	// Build a GateResult for downstream consumers (WriteMetadata, review status).
+	var blockingFindings []Finding
+	for _, action := range gateReport.Actions {
+		if action.Blocking {
+			for _, m := range action.Modules {
+				for _, cve := range m.CVEs {
+					blockingFindings = append(blockingFindings, Finding{
+						CVEID:    cve.ID,
+						Severity: cve.Severity,
+						HasFix:   cve.HasFix,
+						State:    cve.State,
+					})
+				}
+			}
+		}
+	}
+	gateResult := GateResult{
+		Passed:   gateReport.Passed,
+		Blocking: blockingFindings,
+		Counts:   gateReport.Counts,
+		Findings: gateReport.Findings,
+	}
 
 	// Determine status and whether to promote based on gate result + human review.
 	status := "staged"

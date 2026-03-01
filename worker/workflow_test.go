@@ -25,10 +25,9 @@ func TestAMIPipelineWorkflow_HappyPath(t *testing.T) {
 		},
 	}, nil)
 
-	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(GateResult{
-		Passed:   true,
-		Blocking: nil,
-		Counts:   CVECounts{Low: 1},
+	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(GateReport{
+		Passed: true,
+		Counts: CVECounts{Low: 1},
 		Findings: []Finding{
 			{SnapshotID: "snap-1", CVEID: "CVE-2024-0001", Severity: "LOW", HasFix: false, State: "active"},
 		},
@@ -66,12 +65,18 @@ func TestAMIPipelineWorkflow_GateFailAcceptRisk(t *testing.T) {
 		},
 	}, nil)
 
-	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(GateResult{
+	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(GateReport{
 		Passed: false,
-		Blocking: []Finding{
-			{SnapshotID: "snap-3", CVEID: "CVE-2024-9999", Severity: "CRITICAL", HasFix: true, State: "active"},
-		},
 		Counts: CVECounts{Critical: 1},
+		Actions: []PackageAction{
+			{
+				PackageName: "test-pkg",
+				Blocking:    true,
+				Modules: []VulnerableModule{
+					{CVEs: []CVEInfo{{ID: "CVE-2024-9999", Severity: "CRITICAL", HasFix: true, State: "active"}}},
+				},
+			},
+		},
 		Findings: []Finding{
 			{SnapshotID: "snap-3", CVEID: "CVE-2024-9999", Severity: "CRITICAL", HasFix: true, State: "active"},
 		},
@@ -119,12 +124,18 @@ func TestAMIPipelineWorkflow_GateFailReject(t *testing.T) {
 		},
 	}, nil)
 
-	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(GateResult{
+	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(GateReport{
 		Passed: false,
-		Blocking: []Finding{
-			{SnapshotID: "snap-2", CVEID: "CVE-2024-9999", Severity: "CRITICAL", HasFix: true, State: "active"},
-		},
 		Counts: CVECounts{Critical: 1},
+		Actions: []PackageAction{
+			{
+				PackageName: "test-pkg",
+				Blocking:    true,
+				Modules: []VulnerableModule{
+					{CVEs: []CVEInfo{{ID: "CVE-2024-9999", Severity: "CRITICAL", HasFix: true, State: "active"}}},
+				},
+			},
+		},
 		Findings: []Finding{
 			{SnapshotID: "snap-2", CVEID: "CVE-2024-9999", Severity: "CRITICAL", HasFix: true, State: "active"},
 		},
@@ -168,12 +179,18 @@ func TestAMIPipelineWorkflow_GateFailTimeout(t *testing.T) {
 		},
 	}, nil)
 
-	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(GateResult{
+	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(GateReport{
 		Passed: false,
-		Blocking: []Finding{
-			{SnapshotID: "snap-4", CVEID: "CVE-2024-8888", Severity: "HIGH", HasFix: true, State: "active"},
-		},
 		Counts: CVECounts{High: 1},
+		Actions: []PackageAction{
+			{
+				PackageName: "test-pkg",
+				Blocking:    true,
+				Modules: []VulnerableModule{
+					{CVEs: []CVEInfo{{ID: "CVE-2024-8888", Severity: "HIGH", HasFix: true, State: "active"}}},
+				},
+			},
+		},
 		Findings: []Finding{
 			{SnapshotID: "snap-4", CVEID: "CVE-2024-8888", Severity: "HIGH", HasFix: true, State: "active"},
 		},
@@ -210,12 +227,18 @@ func TestAMIPipelineWorkflow_GateFailAcceptNoPersist(t *testing.T) {
 		},
 	}, nil)
 
-	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(GateResult{
+	env.OnActivity("EvaluateGate", mock.Anything, mock.Anything).Return(GateReport{
 		Passed: false,
-		Blocking: []Finding{
-			{SnapshotID: "snap-5", CVEID: "CVE-2024-7777", Severity: "HIGH", HasFix: true, State: "active"},
-		},
 		Counts: CVECounts{High: 1},
+		Actions: []PackageAction{
+			{
+				PackageName: "test-pkg",
+				Blocking:    true,
+				Modules: []VulnerableModule{
+					{CVEs: []CVEInfo{{ID: "CVE-2024-7777", Severity: "HIGH", HasFix: true, State: "active"}}},
+				},
+			},
+		},
 		Findings: []Finding{
 			{SnapshotID: "snap-5", CVEID: "CVE-2024-7777", Severity: "HIGH", HasFix: true, State: "active"},
 		},
