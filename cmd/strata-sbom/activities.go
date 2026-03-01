@@ -37,6 +37,7 @@ func classifyEC2Error(err error, activityName string) error {
 		"InvalidAMIID.NotFound",
 		"AuthFailure",
 		"UnauthorizedOperation",
+		"InsufficientInstanceCapacity",
 	}
 	msg := err.Error()
 	for _, code := range nonRetryableCodes {
@@ -140,8 +141,13 @@ func (a *Activities) TerminateInstance(ctx context.Context, input TerminateInsta
 
 // WaitForReady polls until an EC2 instance passes system and instance status
 // checks, then waits until the SSM agent reports Online. Heartbeats every 15s.
+// Tolerates up to 3 consecutive transient API errors before failing.
 func (a *Activities) WaitForReady(ctx context.Context, input WaitForReadyInput) error {
+	const maxConsecutiveErrors = 3
+
 	// Phase 1: Wait for EC2 instance status checks to pass.
+	consecutiveErrors := 0
+phase1:
 	for {
 		select {
 		case <-ctx.Done():
@@ -153,8 +159,15 @@ func (a *Activities) WaitForReady(ctx context.Context, input WaitForReadyInput) 
 			InstanceIds: []string{input.InstanceID},
 		})
 		if err != nil {
-			return fmt.Errorf("WaitForReady: DescribeInstanceStatus: %w", err)
+			consecutiveErrors++
+			if consecutiveErrors > maxConsecutiveErrors {
+				return fmt.Errorf("WaitForReady: DescribeInstanceStatus (after %d consecutive errors): %w", consecutiveErrors, err)
+			}
+			activity.RecordHeartbeat(ctx, "retrying after transient EC2 API error")
+			time.Sleep(15 * time.Second)
+			continue
 		}
+		consecutiveErrors = 0
 
 		if len(statusOutput.InstanceStatuses) > 0 {
 			status := statusOutput.InstanceStatuses[0]
@@ -163,7 +176,7 @@ func (a *Activities) WaitForReady(ctx context.Context, input WaitForReadyInput) 
 			instanceOK := status.InstanceStatus != nil &&
 				status.InstanceStatus.Status == ec2types.SummaryStatusOk
 			if systemOK && instanceOK {
-				break
+				break phase1
 			}
 		}
 
@@ -172,6 +185,7 @@ func (a *Activities) WaitForReady(ctx context.Context, input WaitForReadyInput) 
 	}
 
 	// Phase 2: Wait for SSM agent to report Online.
+	consecutiveErrors = 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -188,8 +202,15 @@ func (a *Activities) WaitForReady(ctx context.Context, input WaitForReadyInput) 
 			},
 		})
 		if err != nil {
-			return fmt.Errorf("WaitForReady: DescribeInstanceInformation: %w", err)
+			consecutiveErrors++
+			if consecutiveErrors > maxConsecutiveErrors {
+				return fmt.Errorf("WaitForReady: DescribeInstanceInformation (after %d consecutive errors): %w", consecutiveErrors, err)
+			}
+			activity.RecordHeartbeat(ctx, "retrying after transient SSM API error")
+			time.Sleep(15 * time.Second)
+			continue
 		}
+		consecutiveErrors = 0
 
 		if len(infoOutput.InstanceInformationList) > 0 {
 			info := infoOutput.InstanceInformationList[0]
