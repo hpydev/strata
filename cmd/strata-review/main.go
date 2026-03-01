@@ -20,6 +20,13 @@ var logger = log.NewWithOptions(os.Stderr, log.Options{
 })
 
 func main() {
+	for _, arg := range os.Args[1:] {
+		if arg == "--version" || arg == "-version" {
+			fmt.Printf("strata-review %s (%s, %s)\n", Version, GitCommit, BuildDate)
+			os.Exit(0)
+		}
+	}
+
 	// Enable debug logging via --debug flag or DEBUG env var.
 	for _, arg := range os.Args[1:] {
 		if arg == "--debug" || arg == "-debug" {

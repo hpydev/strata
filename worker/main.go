@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -12,6 +13,13 @@ import (
 )
 
 func main() {
+	for _, arg := range os.Args[1:] {
+		if arg == "--version" || arg == "-version" {
+			fmt.Printf("strata-worker %s (%s, %s)\n", Version, GitCommit, BuildDate)
+			os.Exit(0)
+		}
+	}
+
 	loadEnvFile(".env")
 
 	cfg := Config{
