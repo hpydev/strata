@@ -27,3 +27,26 @@ CREATE TABLE IF NOT EXISTS image_lifecycle_event_hot (
     target_id       TEXT,
     initiated_by    TEXT DEFAULT 'pipeline'
 );
+
+CREATE TABLE IF NOT EXISTS package_exception (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    package_type    TEXT NOT NULL,
+    package_name    TEXT NOT NULL,
+    reason          TEXT NOT NULL,
+    expires         DATE NOT NULL,
+    reviewer        TEXT NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    build_id        TEXT,
+    UNIQUE(package_type, package_name, expires, reviewer)
+);
+
+CREATE TABLE IF NOT EXISTS exception_cve_coverage (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    exception_id    UUID NOT NULL REFERENCES package_exception(id),
+    cve_id          TEXT NOT NULL,
+    severity        TEXT NOT NULL,
+    package_version TEXT NOT NULL,
+    fixed_version   TEXT,
+    has_fix         BOOLEAN NOT NULL,
+    UNIQUE(exception_id, cve_id)
+);

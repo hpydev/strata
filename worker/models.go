@@ -174,3 +174,167 @@ type BuildContext struct {
 func toMillis(t time.Time) int64 {
 	return t.UnixMilli()
 }
+
+// --- Gate Report types ---
+
+// GateReport is the full gate evaluation output consumed by strata-review and gowno.
+type GateReport struct {
+	BuildID           string                    `json:"build_id"`
+	AMIID             string                    `json:"ami_id"`
+	Timestamp         string                    `json:"timestamp"`
+	Passed            bool                      `json:"passed"`
+	Actions           []PackageAction           `json:"actions"`
+	Counts            CVECounts                 `json:"counts"`
+	Findings          []Finding                 `json:"findings"`
+	AppliedExceptions []AppliedPackageException `json:"applied_exceptions"`
+}
+
+// PackageAction describes the disposition of a single package in the gate report.
+type PackageAction struct {
+	PackageType    string             `json:"package_type"`
+	PackageName    string             `json:"package_name"`
+	PackageVersion string             `json:"package_version"`
+	UpdateHint     string             `json:"update_hint"`
+	BinaryPaths    []string           `json:"binary_paths,omitempty"`
+	Modules        []VulnerableModule `json:"modules"`
+	SeverityCounts map[string]int     `json:"severity_counts"`
+	HasFixable     bool               `json:"has_fixable"`
+	HasUnfixable   bool               `json:"has_unfixable"`
+	Blocking       bool               `json:"blocking"`
+	Excepted       bool               `json:"excepted"`
+	ExceptionID    *string            `json:"exception_id,omitempty"`
+}
+
+// VulnerableModule is a module within a package that has known CVEs.
+type VulnerableModule struct {
+	Name    string    `json:"name"`
+	Version string    `json:"version"`
+	Purl    string    `json:"purl"`
+	CVEs    []CVEInfo `json:"cves"`
+}
+
+// CVEInfo holds details about a single CVE within a vulnerable module.
+type CVEInfo struct {
+	ID           string  `json:"id"`
+	Severity     string  `json:"severity"`
+	FixedVersion string  `json:"fixed_version,omitempty"`
+	HasFix       bool    `json:"has_fix"`
+	Description  string  `json:"description,omitempty"`
+	CVSS         float64 `json:"cvss,omitempty"`
+	EPSS         float64 `json:"epss,omitempty"`
+	State        string  `json:"state"`
+}
+
+// AppliedPackageException records a package-level exception that was applied during gate evaluation.
+type AppliedPackageException struct {
+	ID          string `json:"id"`
+	PackageType string `json:"package_type"`
+	PackageName string `json:"package_name"`
+	Reason      string `json:"reason"`
+	Expires     string `json:"expires"`
+	Reviewer    string `json:"reviewer"`
+	CVEsCovered int    `json:"cves_covered"`
+}
+
+// --- Package-level exception types ---
+
+// PackageException represents a stored exception for a specific package type+name.
+type PackageException struct {
+	ID          string `json:"id"`
+	PackageType string `json:"package_type"`
+	PackageName string `json:"package_name"`
+	Reason      string `json:"reason"`
+	Expires     string `json:"expires"`
+	Reviewer    string `json:"reviewer"`
+	CreatedAt   string `json:"created_at"`
+	BuildID     string `json:"build_id,omitempty"`
+}
+
+// ExceptionKey returns the canonical key for matching this exception to packages.
+func (e PackageException) ExceptionKey() string {
+	return e.PackageType + ":" + e.PackageName
+}
+
+// --- Exception file format (uploaded by strata-review to S3) ---
+
+// PackageExceptionFile is the top-level structure of the exception file uploaded by strata-review.
+type PackageExceptionFile struct {
+	Reviewer   string                  `json:"reviewer"`
+	Timestamp  string                  `json:"timestamp"`
+	BuildID    string                  `json:"build_id"`
+	Exceptions []PackageExceptionEntry `json:"exceptions"`
+}
+
+// PackageExceptionEntry is a single package exception within an exception file.
+type PackageExceptionEntry struct {
+	PackageType string             `json:"package_type"`
+	PackageName string             `json:"package_name"`
+	Reason      string             `json:"reason"`
+	Expires     string             `json:"expires"`
+	CVEsCovered []CVECoverageEntry `json:"cves_covered"`
+}
+
+// CVECoverageEntry records which CVE is covered by a package exception.
+type CVECoverageEntry struct {
+	CVEID          string `json:"cve_id"`
+	Severity       string `json:"severity"`
+	PackageVersion string `json:"package_version"`
+	FixedVersion   string `json:"fixed_version,omitempty"`
+	HasFix         bool   `json:"has_fix"`
+}
+
+// --- Parquet row types for exception tables ---
+
+// PackageExceptionRow is a single row written to the Parquet package exception table.
+type PackageExceptionRow struct {
+	ID          string `parquet:"id"`
+	PackageType string `parquet:"package_type"`
+	PackageName string `parquet:"package_name"`
+	Reason      string `parquet:"reason"`
+	Expires     string `parquet:"expires"`
+	Reviewer    string `parquet:"reviewer"`
+	CreatedAt   int64  `parquet:"created_at,timestamp(millisecond)"`
+	BuildID     string `parquet:"build_id,optional"`
+}
+
+// ExceptionCVECoverageRow is a single row written to the Parquet exception CVE coverage table.
+type ExceptionCVECoverageRow struct {
+	ID             string `parquet:"id"`
+	ExceptionID    string `parquet:"exception_id"`
+	CVEID          string `parquet:"cve_id"`
+	Severity       string `parquet:"severity"`
+	PackageVersion string `parquet:"package_version"`
+	FixedVersion   string `parquet:"fixed_version,optional"`
+	HasFix         bool   `parquet:"has_fix"`
+}
+
+// --- Updated signal types ---
+
+// ReviewAcceptSignalV2 is the v2 review accept signal with build-level approval.
+type ReviewAcceptSignalV2 struct {
+	Reviewer string `json:"reviewer"`
+	BuildID  string `json:"build_id"`
+}
+
+// ReviewCancelSignal cancels a pending review.
+type ReviewCancelSignal struct {
+	Reviewer string `json:"reviewer"`
+	Reason   string `json:"reason"`
+}
+
+// --- Updated activity inputs ---
+
+// EvaluateGateInputV2 is the input for the v2 evaluate_gate activity.
+type EvaluateGateInputV2 struct {
+	BuildID    string `json:"build_id"`
+	AMIID      string `json:"ami_id"`
+	GrypeS3URI string `json:"grype_s3_uri"`
+	SBOMS3URI  string `json:"sbom_s3_uri"`
+	Bucket     string `json:"bucket"`
+}
+
+// PersistExceptionsInputV2 is the input for the v2 persist_exceptions activity.
+type PersistExceptionsInputV2 struct {
+	BuildID string `json:"build_id"`
+	Bucket  string `json:"bucket"`
+}
