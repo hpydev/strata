@@ -7,6 +7,10 @@ infra/trino-config/catalog/ami_lake.properties
 # Go
 /worker/worker
 
+# Build output
+/dist/
+/strata-review
+
 # OS
 .DS_Store
 
