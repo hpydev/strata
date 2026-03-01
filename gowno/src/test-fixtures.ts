@@ -1,4 +1,4 @@
-import type { GrypeMatch, GrypeResults, Severity, EnrichedMatch, PackageContext } from './types'
+import type { GrypeMatch, GrypeResults, Severity, EnrichedMatch, PackageContext, SystemPackageAction, SystemPackageType, VulnerableModule } from './types'
 
 export function makeMatch(overrides: {
   id?: string; severity?: Severity; packageName?: string; packageVersion?: string
@@ -43,8 +43,29 @@ export function makeEnrichedMatch(
     ...makeMatch(matchOverrides),
     packageContext: {
       installMethod: 'pip/system', locations: [], dependedOnBy: [], dependsOn: [],
+      mainModule: null, binaryPaths: [],
       ...context,
     },
+  }
+}
+
+const EMPTY_SEV: Record<Severity, number> = { Critical: 0, High: 0, Medium: 0, Low: 0, Negligible: 0, Unknown: 0 }
+
+export function makeSystemAction(overrides: Partial<SystemPackageAction> = {}): SystemPackageAction {
+  return {
+    systemPackageName: 'test-package',
+    systemPackageVersion: '1.0.0',
+    systemPackagePurl: 'pkg:rpm/amzn/test-package@1.0.0',
+    type: 'rpm',
+    updateHint: 'dnf update test-package',
+    vulnerableModules: [],
+    severityCounts: { ...EMPTY_SEV },
+    totalRisk: 0,
+    impactScore: 0,
+    binaryPaths: [],
+    hasFixableVulns: true,
+    hasUnfixableVulns: false,
+    ...overrides,
   }
 }
 

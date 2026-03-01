@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo } from 'react'
-import type { GrypeResults, SbomDocument, Exception, EnrichedMatch, RemediationAction, DashboardStats } from '../types'
-import { parseGrypeResults, computeActions, computeStats } from '../parser'
-import { parseSbom, buildDepGraph, enrichMatch, findRootPackage, type DepGraph } from '../sbom'
+import type { GrypeResults, SbomDocument, Exception, EnrichedMatch, RemediationAction, DashboardStats, SystemPackageAction } from '../types'
+import { parseGrypeResults, deduplicateMatches, computeActions, computeStats, computeSystemActions } from '../parser'
+import { parseSbom, buildDepGraph, enrichMatch, findRootPackage, buildBinaryToRpmIndex, buildMainModuleVersions, type DepGraph } from '../sbom'
 
 export function useGrypeData() {
   const [results, setResults] = useState<GrypeResults | null>(null)
@@ -13,6 +13,7 @@ export function useGrypeData() {
   const loadData = useCallback((grypeJson: string, sbomJson: string) => {
     try {
       const parsedGrype = parseGrypeResults(grypeJson)
+      parsedGrype.matches = deduplicateMatches(parsedGrype.matches)
       const parsedSbom = parseSbom(sbomJson)
       const graph = buildDepGraph(parsedSbom)
       setResults(parsedGrype)
@@ -52,6 +53,13 @@ export function useGrypeData() {
     [enrichedMatches, rootMap]
   )
 
+  const systemActions: SystemPackageAction[] = useMemo(() => {
+    if (!sbom || !depGraph || enrichedMatches.length === 0) return []
+    const binaryToRpm = buildBinaryToRpmIndex(sbom, depGraph.purlMetadata)
+    const mainModuleVersions = buildMainModuleVersions(sbom)
+    return computeSystemActions(enrichedMatches, binaryToRpm, mainModuleVersions)
+  }, [sbom, depGraph, enrichedMatches])
+
   const addException = useCallback((exc: Exception) => {
     setExceptions(prev => prev.some(e => e.id === exc.id) ? prev : [...prev, exc])
   }, [])
@@ -61,7 +69,16 @@ export function useGrypeData() {
   }, [])
 
   const importExceptions = useCallback((jsonString: string) => {
-    setExceptions(JSON.parse(jsonString) as Exception[])
+    try {
+      const data = JSON.parse(jsonString)
+      if (!Array.isArray(data)) return
+      const valid = data.filter(
+        (e): e is Exception => typeof e?.id === 'string' && typeof e?.reason === 'string'
+      )
+      setExceptions(valid)
+    } catch {
+      // ignore malformed JSON
+    }
   }, [])
 
   const exportExceptions = useCallback(() => JSON.stringify(exceptions, null, 2), [exceptions])
@@ -69,7 +86,7 @@ export function useGrypeData() {
   const isExcepted = useCallback((id: string) => exceptions.some(e => e.id === id), [exceptions])
 
   return {
-    results, sbom, error, stats, actions, enrichedMatches, exceptions,
+    results, sbom, error, stats, actions, systemActions, enrichedMatches, exceptions,
     loadData, addException, removeException, importExceptions, exportExceptions, isExcepted,
   }
 }

@@ -1,28 +1,50 @@
 import { useState } from 'react'
-import type { RemediationAction, EnrichedMatch, Severity } from '../types'
+import type { SystemPackageAction, SystemPackageType, VulnerableModule, Severity } from '../types'
 
-interface ActionsViewProps { actions: RemediationAction[] }
+interface ActionsViewProps { actions: SystemPackageAction[] }
 
 const SEV_COLORS: Record<string, string> = {
   Critical: 'text-red-400', High: 'text-orange-400', Medium: 'text-yellow-400', Low: 'text-blue-400',
 }
 
+const TYPE_BADGE: Record<SystemPackageType, { label: string; color: string }> = {
+  rpm: { label: 'RPM', color: 'bg-blue-900 text-blue-300' },
+  pip: { label: 'pip', color: 'bg-green-900 text-green-300' },
+  kernel: { label: 'Kernel', color: 'bg-red-900 text-red-300' },
+  'standalone-binary': { label: 'Binary', color: 'bg-purple-900 text-purple-300' },
+}
+
+/** Format small numbers with enough precision to avoid showing "0.0" */
+function fmtRisk(n: number): string {
+  if (n === 0) return '0'
+  if (n >= 1) return n.toFixed(1)
+  if (n >= 0.01) return n.toFixed(2)
+  return n.toFixed(3)
+}
+
+function fmtEpss(n: number): string {
+  const pct = n * 100
+  if (pct >= 1) return pct.toFixed(1) + '%'
+  if (pct >= 0.01) return pct.toFixed(2) + '%'
+  return '<0.01%'
+}
+
 export function ActionsView({ actions }: ActionsViewProps) {
-  const fixable = actions.filter(a => a.fixVersion !== null)
-  const unfixable = actions.filter(a => a.fixVersion === null)
+  const fixable = actions.filter(a => a.hasFixableVulns)
+  const unfixable = actions.filter(a => !a.hasFixableVulns)
 
   return (
     <div className="space-y-6 p-6">
       {fixable.length > 0 && (
         <div className="space-y-3">
-          {fixable.map(a => <ActionCard key={`${a.packageName}-${a.fixVersion}`} action={a} />)}
+          {fixable.map(a => <ActionCard key={a.systemPackageName} action={a} />)}
         </div>
       )}
       {unfixable.length > 0 && (
         <div>
           <h3 className="mb-3 text-sm font-semibold uppercase text-gray-500">No Fix Available</h3>
           <div className="space-y-3">
-            {unfixable.map(a => <ActionCard key={a.packageName} action={a} />)}
+            {unfixable.map(a => <ActionCard key={a.systemPackageName} action={a} />)}
           </div>
         </div>
       )}
@@ -30,84 +52,90 @@ export function ActionsView({ actions }: ActionsViewProps) {
   )
 }
 
-function ActionCard({ action }: { action: RemediationAction }) {
+function ActionCard({ action }: { action: SystemPackageAction }) {
   const [expanded, setExpanded] = useState(false)
+  const badge = TYPE_BADGE[action.type]
   const sevDisplay = (['Critical', 'High', 'Medium', 'Low'] as Severity[])
     .filter(s => action.severityCounts[s] > 0)
     .map(s => `${action.severityCounts[s]} ${s}`)
-  const allMatches = [...action.matches, ...action.transitiveMatches]
+  const moduleNames = action.vulnerableModules.map(m => m.name).join(', ')
+  const totalCves = action.vulnerableModules.reduce((sum, m) => sum + m.matches.length, 0)
 
   return (
     <div className="rounded-lg border border-gray-800 bg-gray-900">
       <button className="flex w-full items-center justify-between px-4 py-3 text-left hover:bg-gray-800/50"
         onClick={() => setExpanded(!expanded)}>
-        <div>
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-3">
-            <span className="font-medium text-gray-200">{action.packageName}</span>
-            <span className="text-gray-500">
-              {action.currentVersion}
-              {action.fixVersion && <> → <span className="text-green-400">{action.fixVersion}</span></>}
-            </span>
-            <span className="rounded bg-gray-800 px-2 py-0.5 text-xs text-gray-400">{action.installMethod}</span>
+            <span className={`rounded px-2 py-0.5 text-xs font-medium ${badge.color}`}>{badge.label}</span>
+            <span className="font-medium text-gray-200">{action.systemPackageName}</span>
+            <span className="text-gray-500">{action.systemPackageVersion}</span>
           </div>
-          {action.transitivePackages.length > 0 && (
-            <p className="mt-1 text-xs text-gray-500">Also fixes: {action.transitivePackages.join(', ')}</p>
-          )}
+          <div className="mt-1.5 font-mono text-xs text-gray-400">{action.updateHint}</div>
+          <p className="mt-1 text-xs text-gray-500">
+            {totalCves} CVE{totalCves !== 1 ? 's' : ''} across {moduleNames}
+          </p>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex shrink-0 items-center gap-4">
           <div className="flex gap-2 text-xs">
             {sevDisplay.map(s => {
               const sev = s.split(' ')[1]
               return <span key={s} className={SEV_COLORS[sev]}>{s}</span>
             })}
           </div>
-          <span className="text-xs text-gray-500">Risk: {action.totalRisk.toFixed(1)}</span>
+          <span className="text-xs text-gray-500">Risk: {fmtRisk(action.totalRisk)}</span>
           <span className="text-gray-500">{expanded ? '\u25B2' : '\u25BC'}</span>
         </div>
       </button>
       {expanded && (
         <div className="border-t border-gray-800 px-4 py-3">
-          <CveTable matches={allMatches} />
+          {action.binaryPaths.length > 0 && (
+            <div className="mb-3">
+              <span className="text-xs font-medium text-gray-500">Binary paths: </span>
+              <span className="font-mono text-xs text-gray-400">{action.binaryPaths.join(', ')}</span>
+            </div>
+          )}
+          {action.vulnerableModules.map(mod => (
+            <ModuleCveTable key={mod.purl} module={mod} />
+          ))}
         </div>
       )}
     </div>
   )
 }
 
-function CveTable({ matches }: { matches: EnrichedMatch[] }) {
-  const groups = new Map<string, EnrichedMatch[]>()
-  for (const m of matches) {
-    const name = m.artifact.name
-    if (!groups.has(name)) groups.set(name, [])
-    groups.get(name)!.push(m)
-  }
-
+function ModuleCveTable({ module }: { module: VulnerableModule }) {
   return (
-    <table className="w-full text-xs">
-      <thead>
-        <tr className="text-gray-500">
-          <th className="pb-1 text-left">CVE</th>
-          <th className="pb-1 text-left">Package</th>
-          <th className="pb-1 text-left">Severity</th>
-          <th className="pb-1 text-right">Risk</th>
-          <th className="pb-1 text-right">EPSS</th>
-        </tr>
-      </thead>
-      <tbody className="divide-y divide-gray-800/50">
-        {Array.from(groups.entries()).map(([pkgName, pkgMatches]) =>
-          pkgMatches.map(m => (
+    <div className="mb-3 last:mb-0">
+      <h4 className="mb-1 text-xs font-medium text-gray-400">{module.name} {module.version}</h4>
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="text-gray-500">
+            <th className="pb-1 text-left">CVE</th>
+            <th className="pb-1 text-left">Severity</th>
+            <th className="pb-1 text-left">Fix</th>
+            <th className="pb-1 text-right">Risk</th>
+            <th className="pb-1 text-right">EPSS</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-800/50">
+          {module.matches.map(m => (
             <tr key={m.vulnerability.id}>
               <td className="py-1 font-mono">{m.vulnerability.id}</td>
-              <td className="py-1 text-gray-400">{pkgName}</td>
               <td className={`py-1 ${SEV_COLORS[m.vulnerability.severity]}`}>{m.vulnerability.severity}</td>
-              <td className="py-1 text-right">{m.vulnerability.risk.toFixed(1)}</td>
+              <td className="py-1 text-gray-400">
+                {m.vulnerability.fix.state === 'fixed'
+                  ? m.vulnerability.fix.versions[0] ?? 'yes'
+                  : <span className="text-gray-600">none</span>}
+              </td>
+              <td className="py-1 text-right">{fmtRisk(m.vulnerability.risk)}</td>
               <td className="py-1 text-right">
-                {m.vulnerability.epss[0] ? (m.vulnerability.epss[0].epss * 100).toFixed(1) + '%' : '-'}
+                {m.vulnerability.epss?.[0] ? fmtEpss(m.vulnerability.epss[0].epss) : '-'}
               </td>
             </tr>
-          ))
-        )}
-      </tbody>
-    </table>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }

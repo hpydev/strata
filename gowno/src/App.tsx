@@ -81,7 +81,7 @@ function App() {
             }}
             exceptedIds={exceptedIds} onAcceptRisk={setAcceptRiskCve} />
         ) : (
-          <ActionsView actions={data.actions} />
+          <ActionsView actions={data.systemActions} />
         )}
       </div>
 

@@ -1,4 +1,5 @@
-import type { GrypeResults, EnrichedMatch, Severity, RemediationAction, DashboardStats } from './types'
+import type { GrypeResults, GrypeMatch, EnrichedMatch, Severity, RemediationAction, DashboardStats, SystemPackageAction, SystemPackageType, VulnerableModule } from './types'
+import type { RpmInfo } from './sbom'
 
 const SEVERITY_WEIGHT: Record<Severity, number> = {
   Critical: 4, High: 3, Medium: 2, Low: 1, Negligible: 0, Unknown: 0,
@@ -16,6 +17,34 @@ export function parseGrypeResults(jsonString: string): GrypeResults {
   return data as GrypeResults
 }
 
+/** Deduplicate matches with same CVE+purl (differ only by binary location). Merges locations. */
+export function deduplicateMatches(matches: GrypeMatch[]): GrypeMatch[] {
+  const seen = new Map<string, GrypeMatch>()
+  for (const match of matches) {
+    const key = `${match.vulnerability.id}|${match.artifact.purl}`
+    const existing = seen.get(key)
+    if (!existing) {
+      // Clone so we don't mutate the original
+      seen.set(key, {
+        ...match,
+        artifact: { ...match.artifact, locations: [...match.artifact.locations] },
+        matchDetails: [...match.matchDetails],
+      })
+    } else {
+      // Merge locations and matchDetails from the duplicate
+      for (const loc of match.artifact.locations) {
+        if (!existing.artifact.locations.some(l => l.path === loc.path)) {
+          existing.artifact.locations.push(loc)
+        }
+      }
+      for (const md of match.matchDetails) {
+        existing.matchDetails.push(md)
+      }
+    }
+  }
+  return Array.from(seen.values())
+}
+
 export function computeStats(matches: EnrichedMatch[]): DashboardStats {
   const severityCounts = { ...EMPTY_SEVERITY_COUNTS }
   let fixableCount = 0
@@ -26,7 +55,7 @@ export function computeStats(matches: EnrichedMatch[]): DashboardStats {
     severityCounts[match.vulnerability.severity] = (severityCounts[match.vulnerability.severity] || 0) + 1
     if (match.vulnerability.fix.state === 'fixed') fixableCount++
     else unfixableCount++
-    const epssEntry = match.vulnerability.epss[0]
+    const epssEntry = match.vulnerability.epss?.[0]
     if (epssEntry && (!topEpss || epssEntry.epss > topEpss.epss)) {
       topEpss = { cve: match.vulnerability.id, epss: epssEntry.epss }
     }
@@ -117,4 +146,157 @@ export function computeActions(
   }
 
   return Array.from(groups.values()).sort((a, b) => b.impactScore - a.impactScore)
+}
+
+interface ResolvedSystemPackage {
+  key: string
+  name: string
+  version: string
+  purl: string | null
+  type: SystemPackageType
+  updateHint: string
+  binaryPaths: string[]
+}
+
+function resolveSystemPackage(
+  match: EnrichedMatch, binaryToRpm: Map<string, RpmInfo>,
+  mainModuleVersions: Map<string, string>,
+): ResolvedSystemPackage {
+  const art = match.artifact
+
+  if (art.type === 'linux-kernel') {
+    return {
+      key: 'kernel',
+      name: 'linux-kernel',
+      version: art.version,
+      purl: art.purl,
+      type: 'kernel',
+      updateHint: 'dnf update kernel',
+      binaryPaths: [],
+    }
+  }
+
+  if (art.type === 'python') {
+    return {
+      key: `pip:${art.name}`,
+      name: art.name,
+      version: art.version,
+      purl: art.purl,
+      type: 'pip',
+      updateHint: `pip install --upgrade ${art.name}`,
+      binaryPaths: [],
+    }
+  }
+
+  // Go modules — look up binary paths in RPM index
+  if (art.type === 'go-module') {
+    const binPaths = match.packageContext.binaryPaths
+    // Check if any binary path maps to an RPM
+    for (const bp of binPaths) {
+      const rpm = binaryToRpm.get(bp)
+      if (rpm) {
+        return {
+          key: `rpm:${rpm.name}`,
+          name: rpm.name,
+          version: rpm.version,
+          purl: rpm.purl,
+          type: 'rpm',
+          updateHint: `dnf update ${rpm.name}`,
+          binaryPaths: binPaths,
+        }
+      }
+    }
+    // No RPM — standalone binary
+    const mainModule = match.packageContext.mainModule
+    const binName = binPaths[0]?.split('/').pop() ?? mainModule?.split('/').pop() ?? art.name
+    const binVersion = (mainModule && mainModuleVersions.get(mainModule)) ?? art.version
+    return {
+      key: `binary:${binName}`,
+      name: binName,
+      version: binVersion,
+      purl: null,
+      type: 'standalone-binary',
+      updateHint: `Update ${binName} binary manually`,
+      binaryPaths: binPaths,
+    }
+  }
+
+  // Fallback — treat as standalone
+  return {
+    key: `other:${art.name}`,
+    name: art.name,
+    version: art.version,
+    purl: art.purl,
+    type: 'standalone-binary',
+    updateHint: `Update ${art.name}`,
+    binaryPaths: [],
+  }
+}
+
+export function computeSystemActions(
+  matches: EnrichedMatch[], binaryToRpm: Map<string, RpmInfo>,
+  mainModuleVersions: Map<string, string> = new Map(),
+): SystemPackageAction[] {
+  const groups = new Map<string, {
+    resolved: ResolvedSystemPackage
+    modules: Map<string, VulnerableModule> // keyed by purl
+  }>()
+
+  for (const match of matches) {
+    const resolved = resolveSystemPackage(match, binaryToRpm, mainModuleVersions)
+
+    if (!groups.has(resolved.key)) {
+      groups.set(resolved.key, { resolved, modules: new Map() })
+    }
+
+    const group = groups.get(resolved.key)!
+    const modulePurl = match.artifact.purl
+    if (!group.modules.has(modulePurl)) {
+      group.modules.set(modulePurl, {
+        name: match.artifact.name,
+        version: match.artifact.version,
+        purl: modulePurl,
+        matches: [],
+      })
+    }
+    group.modules.get(modulePurl)!.matches.push(match)
+  }
+
+  const actions: SystemPackageAction[] = []
+  for (const { resolved, modules } of groups.values()) {
+    const sevCounts = { ...EMPTY_SEVERITY_COUNTS }
+    let totalRisk = 0
+    let hasFixable = false
+    let hasUnfixable = false
+
+    for (const mod of modules.values()) {
+      for (const m of mod.matches) {
+        sevCounts[m.vulnerability.severity]++
+        totalRisk += m.vulnerability.risk
+        if (m.vulnerability.fix.state === 'fixed') hasFixable = true
+        else hasUnfixable = true
+      }
+    }
+
+    const impactScore = Object.entries(sevCounts).reduce(
+      (sum, [sev, count]) => sum + SEVERITY_WEIGHT[sev as Severity] * count, 0,
+    )
+
+    actions.push({
+      systemPackageName: resolved.name,
+      systemPackageVersion: resolved.version,
+      systemPackagePurl: resolved.purl,
+      type: resolved.type,
+      updateHint: resolved.updateHint,
+      vulnerableModules: Array.from(modules.values()),
+      severityCounts: sevCounts,
+      totalRisk,
+      impactScore,
+      binaryPaths: resolved.binaryPaths,
+      hasFixableVulns: hasFixable,
+      hasUnfixableVulns: hasUnfixable,
+    })
+  }
+
+  return actions.sort((a, b) => b.impactScore - a.impactScore)
 }

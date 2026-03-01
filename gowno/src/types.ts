@@ -24,8 +24,8 @@ export interface Vulnerability {
   urls: string[]
   description: string
   cvss: CVSS[]
-  epss: EPSS[]
-  cwes: CWE[]
+  epss?: EPSS[]
+  cwes?: CWE[]
   fix: Fix
   advisories: string[]
   risk: number
@@ -97,6 +97,8 @@ export interface PackageContext {
   locations: string[]     // disk paths from syft:location:N:path
   dependedOnBy: string[]  // package names that depend on this one
   dependsOn: string[]     // package names this one depends on
+  mainModule: string | null  // Go mainModule from syft:metadata:mainModule
+  binaryPaths: string[]      // all binary locations for this purl
 }
 
 export interface EnrichedMatch extends GrypeMatch {
@@ -121,6 +123,30 @@ export interface RemediationAction {
   severityCounts: Record<Severity, number>
   totalRisk: number
   impactScore: number
+}
+
+export type SystemPackageType = 'rpm' | 'standalone-binary' | 'pip' | 'kernel'
+
+export interface VulnerableModule {
+  name: string
+  version: string
+  purl: string
+  matches: EnrichedMatch[]
+}
+
+export interface SystemPackageAction {
+  systemPackageName: string
+  systemPackageVersion: string
+  systemPackagePurl: string | null
+  type: SystemPackageType
+  updateHint: string
+  vulnerableModules: VulnerableModule[]
+  severityCounts: Record<Severity, number>
+  totalRisk: number
+  impactScore: number
+  binaryPaths: string[]
+  hasFixableVulns: boolean
+  hasUnfixableVulns: boolean
 }
 
 export interface DashboardStats {

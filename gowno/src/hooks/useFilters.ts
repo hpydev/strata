@@ -46,7 +46,7 @@ export function useFilters(matches: EnrichedMatch[], exceptedIds: Set<string>) {
         case 'id': cmp = a.vulnerability.id.localeCompare(b.vulnerability.id); break
         case 'package': cmp = a.artifact.name.localeCompare(b.artifact.name); break
         case 'risk': cmp = b.vulnerability.risk - a.vulnerability.risk; break
-        case 'epss': cmp = (b.vulnerability.epss[0]?.epss ?? 0) - (a.vulnerability.epss[0]?.epss ?? 0); break
+        case 'epss': cmp = (b.vulnerability.epss?.[0]?.epss ?? 0) - (a.vulnerability.epss?.[0]?.epss ?? 0); break
         case 'fix': cmp = (a.vulnerability.fix.state === 'fixed' ? 0 : 1) - (b.vulnerability.fix.state === 'fixed' ? 0 : 1); break
       }
       return sortAsc ? -cmp : cmp

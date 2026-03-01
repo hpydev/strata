@@ -34,7 +34,7 @@ export function FindingDetail({ match, isExcepted, onAcceptRisk }: FindingDetail
         <div>
           <h4 className="mb-1 text-xs font-semibold uppercase text-gray-500">Required by</h4>
           <div className="flex flex-wrap gap-2">
-            {ctx.dependedOnBy.map(name => (
+            {[...new Set(ctx.dependedOnBy)].map(name => (
               <span key={name} className="rounded bg-gray-800 px-2 py-1 font-mono text-xs text-gray-300">{name}</span>
             ))}
           </div>

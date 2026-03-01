@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { parseGrypeResults, computeStats, computeActions } from './parser'
+import { parseGrypeResults, computeStats, computeActions, computeSystemActions } from './parser'
 import { makeMatch, makeEnrichedMatch, makeResults } from './test-fixtures'
+import type { RpmInfo } from './sbom'
 
 describe('parseGrypeResults', () => {
   it('parses valid JSON string', () => {
@@ -105,5 +106,119 @@ describe('computeActions', () => {
     const actions = computeActions(matches, new Map())
     expect(actions).toHaveLength(1)
     expect(actions[0].fixVersion).toBeNull()
+  })
+})
+
+describe('computeSystemActions', () => {
+  const emptyRpmIndex = new Map<string, RpmInfo>()
+
+  it('groups linux-kernel matches into kernel type', () => {
+    const matches = [
+      makeEnrichedMatch({ id: 'CVE-K1', packageName: 'linux-kernel', packageType: 'linux-kernel', fixState: 'not-fixed', severity: 'High', risk: 50 }),
+      makeEnrichedMatch({ id: 'CVE-K2', packageName: 'linux-kernel', packageType: 'linux-kernel', fixState: 'not-fixed', severity: 'Medium', risk: 20 }),
+    ]
+    const actions = computeSystemActions(matches, emptyRpmIndex)
+    expect(actions).toHaveLength(1)
+    expect(actions[0].type).toBe('kernel')
+    expect(actions[0].systemPackageName).toBe('linux-kernel')
+    expect(actions[0].updateHint).toBe('dnf update kernel')
+    expect(actions[0].vulnerableModules).toHaveLength(1)
+    expect(actions[0].vulnerableModules[0].matches).toHaveLength(2)
+  })
+
+  it('groups python matches by package name as pip type', () => {
+    const matches = [
+      makeEnrichedMatch({ id: 'CVE-C1', packageName: 'cryptography', packageVersion: '36.0.1', severity: 'High', risk: 60 }),
+      makeEnrichedMatch({ id: 'CVE-C2', packageName: 'cryptography', packageVersion: '36.0.1', severity: 'Critical', risk: 80 }),
+      makeEnrichedMatch({ id: 'CVE-S1', packageName: 'setuptools', packageVersion: '59.6.0', severity: 'Medium', risk: 20 }),
+    ]
+    const actions = computeSystemActions(matches, emptyRpmIndex)
+    expect(actions).toHaveLength(2)
+    const crypto = actions.find(a => a.systemPackageName === 'cryptography')!
+    expect(crypto.type).toBe('pip')
+    expect(crypto.updateHint).toBe('pip install --upgrade cryptography')
+    expect(crypto.vulnerableModules[0].matches).toHaveLength(2)
+  })
+
+  it('groups Go modules into RPM when binary maps to an RPM', () => {
+    const rpmIndex = new Map<string, RpmInfo>([
+      ['usr/bin/ssm-agent-worker', { name: 'amazon-ssm-agent', version: '3.3.3598.0', purl: 'pkg:rpm/amzn/amazon-ssm-agent@3.3.3598.0' }],
+    ])
+    const matches = [
+      makeEnrichedMatch(
+        { id: 'CVE-G1', packageName: 'stdlib', packageVersion: 'go1.24.11', packageType: 'go-module', severity: 'High', risk: 40, purl: 'pkg:golang/stdlib@go1.24.11' },
+        { mainModule: 'github.com/aws/amazon-ssm-agent', binaryPaths: ['usr/bin/ssm-agent-worker'] },
+      ),
+      makeEnrichedMatch(
+        { id: 'CVE-G2', packageName: 'github.com/cloudflare/circl', packageVersion: 'v1.3.7', packageType: 'go-module', severity: 'Medium', risk: 20, purl: 'pkg:golang/github.com/cloudflare/circl@v1.3.7' },
+        { mainModule: 'github.com/aws/amazon-ssm-agent', binaryPaths: ['usr/bin/ssm-agent-worker'] },
+      ),
+    ]
+    const actions = computeSystemActions(matches, rpmIndex)
+    expect(actions).toHaveLength(1)
+    expect(actions[0].type).toBe('rpm')
+    expect(actions[0].systemPackageName).toBe('amazon-ssm-agent')
+    expect(actions[0].updateHint).toBe('dnf update amazon-ssm-agent')
+    expect(actions[0].vulnerableModules).toHaveLength(2)
+  })
+
+  it('treats Go modules in /usr/local/bin as standalone-binary', () => {
+    const matches = [
+      makeEnrichedMatch(
+        { id: 'CVE-S1', packageName: 'stdlib', packageVersion: 'go1.24.11', packageType: 'go-module', severity: 'High', risk: 40, purl: 'pkg:golang/stdlib@go1.24.11' },
+        { mainModule: 'github.com/anchore/syft', binaryPaths: ['usr/local/bin/syft'] },
+      ),
+    ]
+    const actions = computeSystemActions(matches, emptyRpmIndex)
+    expect(actions).toHaveLength(1)
+    expect(actions[0].type).toBe('standalone-binary')
+    expect(actions[0].systemPackageName).toBe('syft')
+  })
+
+  it('uses mainModule version for standalone binary, not vulnerable module version', () => {
+    const mainModuleVersions = new Map([
+      ['github.com/anchore/syft', 'v1.42.1'],
+    ])
+    const matches = [
+      makeEnrichedMatch(
+        { id: 'CVE-OTEL', packageName: 'go.opentelemetry.io/otel/sdk', packageVersion: 'v1.39.0', packageType: 'go-module', severity: 'High', risk: 40, purl: 'pkg:golang/go.opentelemetry.io/otel/sdk@v1.39.0' },
+        { mainModule: 'github.com/anchore/syft', binaryPaths: ['usr/local/bin/syft'] },
+      ),
+    ]
+    const actions = computeSystemActions(matches, emptyRpmIndex, mainModuleVersions)
+    expect(actions).toHaveLength(1)
+    expect(actions[0].systemPackageName).toBe('syft')
+    expect(actions[0].systemPackageVersion).toBe('v1.42.1')
+  })
+
+  it('sorts by impact score descending', () => {
+    const matches = [
+      makeEnrichedMatch({ id: 'CVE-L1', packageName: 'low-pkg', severity: 'Low', risk: 1 }),
+      makeEnrichedMatch({ id: 'CVE-H1', packageName: 'high-pkg', severity: 'Critical', risk: 90 }),
+    ]
+    const actions = computeSystemActions(matches, emptyRpmIndex)
+    expect(actions[0].systemPackageName).toBe('high-pkg')
+    expect(actions[1].systemPackageName).toBe('low-pkg')
+  })
+
+  it('aggregates severity counts across modules in a group', () => {
+    const rpmIndex = new Map<string, RpmInfo>([
+      ['usr/bin/agent', { name: 'my-agent', version: '1.0.0', purl: 'pkg:rpm/amzn/my-agent@1.0.0' }],
+    ])
+    const matches = [
+      makeEnrichedMatch(
+        { id: 'CVE-1', packageName: 'stdlib', packageType: 'go-module', severity: 'Critical', risk: 90, purl: 'pkg:golang/stdlib@1.0' },
+        { binaryPaths: ['usr/bin/agent'] },
+      ),
+      makeEnrichedMatch(
+        { id: 'CVE-2', packageName: 'otherlib', packageType: 'go-module', severity: 'High', risk: 50, purl: 'pkg:golang/otherlib@2.0' },
+        { binaryPaths: ['usr/bin/agent'] },
+      ),
+    ]
+    const actions = computeSystemActions(matches, rpmIndex)
+    expect(actions).toHaveLength(1)
+    expect(actions[0].severityCounts.Critical).toBe(1)
+    expect(actions[0].severityCounts.High).toBe(1)
+    expect(actions[0].totalRisk).toBeCloseTo(140)
   })
 })

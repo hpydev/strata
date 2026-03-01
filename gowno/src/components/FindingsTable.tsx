@@ -16,6 +16,20 @@ const SEV_COLORS: Record<string, string> = {
   Low: 'text-blue-400', Negligible: 'text-gray-400', Unknown: 'text-gray-500',
 }
 
+function fmtRisk(n: number): string {
+  if (n === 0) return '0'
+  if (n >= 1) return n.toFixed(1)
+  if (n >= 0.01) return n.toFixed(2)
+  return n.toFixed(3)
+}
+
+function fmtEpss(n: number): string {
+  const pct = n * 100
+  if (pct >= 1) return pct.toFixed(1) + '%'
+  if (pct >= 0.01) return pct.toFixed(2) + '%'
+  return '<0.01%'
+}
+
 export function FindingsTable({ matches, sort, sortAsc, onSortChange, exceptedIds, onAcceptRisk }: FindingsTableProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const toggle = (id: string) => setExpandedId(prev => prev === id ? null : id)
@@ -43,16 +57,17 @@ export function FindingsTable({ matches, sort, sortAsc, onSortChange, exceptedId
           </tr>
         </thead>
         <tbody className="divide-y divide-gray-800">
-          {matches.map(match => {
+          {matches.map((match, i) => {
             const v = match.vulnerability
             const a = match.artifact
+            const rowKey = `${v.id}-${a.name}-${a.version}-${i}`
             const isExcepted = exceptedIds.has(v.id)
-            const isExpanded = expandedId === v.id
+            const isExpanded = expandedId === rowKey
             const fixDisplay = v.fix.state === 'fixed' ? (v.fix.versions[0] ?? 'Yes') : 'No fix'
             return (
-              <Fragment key={`${v.id}-${a.name}`}>
+              <Fragment key={rowKey}>
                 <tr className={`cursor-pointer transition-colors hover:bg-gray-800/50 ${isExcepted ? 'opacity-50' : ''}`}
-                  onClick={() => toggle(v.id)}>
+                  onClick={() => toggle(rowKey)}>
                   <td className={`px-4 py-3 font-medium ${SEV_COLORS[v.severity]}`}>{v.severity}</td>
                   <td className="px-4 py-3 font-mono text-xs">
                     {v.id}
@@ -63,9 +78,9 @@ export function FindingsTable({ matches, sort, sortAsc, onSortChange, exceptedId
                   <td className="px-4 py-3 text-gray-400">{a.type}</td>
                   <td className="px-4 py-3 text-gray-400">{match.packageContext.installMethod}</td>
                   <td className={`px-4 py-3 text-right ${v.fix.state === 'fixed' ? 'text-green-400' : 'text-gray-500'}`}>{fixDisplay}</td>
-                  <td className="px-4 py-3 text-right font-mono text-xs">{v.risk.toFixed(1)}</td>
+                  <td className="px-4 py-3 text-right font-mono text-xs">{fmtRisk(v.risk)}</td>
                   <td className="px-4 py-3 text-right font-mono text-xs">
-                    {v.epss[0] ? (v.epss[0].epss * 100).toFixed(1) + '%' : '-'}
+                    {v.epss?.[0] ? fmtEpss(v.epss[0].epss) : '-'}
                   </td>
                 </tr>
                 {isExpanded && (
