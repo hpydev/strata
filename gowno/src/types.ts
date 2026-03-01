@@ -156,3 +156,82 @@ export interface DashboardStats {
   unfixableCount: number
   topEpss: { cve: string; epss: number } | null
 }
+
+// Gate Report types (produced by Go gate, consumed by gowno)
+export interface GateReport {
+  build_id: string
+  ami_id: string
+  timestamp: string
+  passed: boolean
+  actions: PackageActionReport[]
+  counts: { CRITICAL: number; HIGH: number; MEDIUM: number; LOW: number; UNKNOWN: number }
+  findings: FindingReport[]
+  applied_exceptions: AppliedPackageExceptionReport[]
+}
+
+export interface PackageActionReport {
+  package_type: string
+  package_name: string
+  package_version: string
+  update_hint: string
+  binary_paths?: string[]
+  modules: VulnerableModuleReport[]
+  severity_counts: Record<string, number>
+  has_fixable: boolean
+  has_unfixable: boolean
+  blocking: boolean
+  excepted: boolean
+  exception_id?: string
+}
+
+export interface VulnerableModuleReport {
+  name: string
+  version: string
+  purl: string
+  cves: CVEInfoReport[]
+}
+
+export interface CVEInfoReport {
+  id: string
+  severity: string
+  fixed_version?: string
+  has_fix: boolean
+  description?: string
+  cvss?: number
+  epss?: number
+  state: string
+}
+
+export interface FindingReport {
+  cve_id: string
+  severity: string
+  package_name: string
+  package_version: string
+  fixed_version?: string
+  has_fix: boolean
+  state: string
+}
+
+export interface AppliedPackageExceptionReport {
+  id: string
+  package_type: string
+  package_name: string
+  reason: string
+  expires: string
+  reviewer: string
+  cves_covered: number
+}
+
+export interface PackageExceptionEntry {
+  package_type: string
+  package_name: string
+  reason: string
+  expires: string
+  cves_covered: {
+    cve_id: string
+    severity: string
+    package_version: string
+    fixed_version?: string
+    has_fix: boolean
+  }[]
+}

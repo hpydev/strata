@@ -1,7 +1,11 @@
 import { useState } from 'react'
-import type { SystemPackageAction, SystemPackageType, VulnerableModule, Severity } from '../types'
+import type { SystemPackageAction, SystemPackageType, VulnerableModule, Severity, GateReport, AppliedPackageExceptionReport } from '../types'
 
-interface ActionsViewProps { actions: SystemPackageAction[] }
+interface ActionsViewProps {
+  actions: SystemPackageAction[]
+  gateReport?: GateReport | null
+  onExportPackageExceptions?: () => void
+}
 
 const SEV_COLORS: Record<string, string> = {
   Critical: 'text-red-400', High: 'text-orange-400', Medium: 'text-yellow-400', Low: 'text-blue-400',
@@ -29,12 +33,88 @@ function fmtEpss(n: number): string {
   return '<0.01%'
 }
 
-export function ActionsView({ actions }: ActionsViewProps) {
+function GateReportBanner({ report, onExportExceptions }: { report: GateReport; onExportExceptions?: () => void }) {
+  return (
+    <div className={`rounded-lg border px-4 py-3 ${report.passed ? 'border-green-800 bg-green-950/50' : 'border-red-800 bg-red-950/50'}`}>
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-4">
+          <span className={`rounded-full px-3 py-1 text-xs font-bold ${report.passed ? 'bg-green-800 text-green-200' : 'bg-red-800 text-red-200'}`}>
+            {report.passed ? 'PASSED' : 'FAILED'}
+          </span>
+          <div className="text-sm">
+            <span className="text-gray-400">Build: </span>
+            <span className="font-mono text-gray-200">{report.build_id}</span>
+          </div>
+          <div className="text-sm">
+            <span className="text-gray-400">AMI: </span>
+            <span className="font-mono text-gray-200">{report.ami_id}</span>
+          </div>
+          <div className="text-sm text-gray-500">{report.timestamp}</div>
+        </div>
+        <div className="flex items-center gap-3">
+          <div className="flex gap-2 text-xs">
+            {report.counts.CRITICAL > 0 && <span className="text-red-400">{report.counts.CRITICAL} Critical</span>}
+            {report.counts.HIGH > 0 && <span className="text-orange-400">{report.counts.HIGH} High</span>}
+            {report.counts.MEDIUM > 0 && <span className="text-yellow-400">{report.counts.MEDIUM} Medium</span>}
+            {report.counts.LOW > 0 && <span className="text-blue-400">{report.counts.LOW} Low</span>}
+          </div>
+          {onExportExceptions && (
+            <button onClick={onExportExceptions}
+              className="rounded bg-gray-800 px-3 py-1 text-xs text-gray-300 hover:bg-gray-700">
+              Export Exceptions
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function AppliedExceptionsTable({ exceptions }: { exceptions: AppliedPackageExceptionReport[] }) {
+  if (exceptions.length === 0) return null
+  return (
+    <div className="rounded-lg border border-gray-800 bg-gray-900 p-4">
+      <h3 className="mb-2 text-sm font-semibold text-gray-400">Applied Exceptions</h3>
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="text-gray-500">
+            <th className="pb-1 text-left">ID</th>
+            <th className="pb-1 text-left">Package</th>
+            <th className="pb-1 text-left">Reason</th>
+            <th className="pb-1 text-left">Expires</th>
+            <th className="pb-1 text-left">Reviewer</th>
+            <th className="pb-1 text-right">CVEs</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-800/50">
+          {exceptions.map(exc => (
+            <tr key={exc.id}>
+              <td className="py-1 font-mono text-gray-300">{exc.id}</td>
+              <td className="py-1 text-gray-400">{exc.package_type}/{exc.package_name}</td>
+              <td className="py-1 text-gray-400">{exc.reason}</td>
+              <td className="py-1 text-gray-500">{exc.expires}</td>
+              <td className="py-1 text-gray-500">{exc.reviewer}</td>
+              <td className="py-1 text-right text-gray-400">{exc.cves_covered}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+export function ActionsView({ actions, gateReport, onExportPackageExceptions }: ActionsViewProps) {
   const fixable = actions.filter(a => a.hasFixableVulns)
   const unfixable = actions.filter(a => !a.hasFixableVulns)
 
   return (
     <div className="space-y-6 p-6">
+      {gateReport && (
+        <>
+          <GateReportBanner report={gateReport} onExportExceptions={onExportPackageExceptions} />
+          <AppliedExceptionsTable exceptions={gateReport.applied_exceptions ?? []} />
+        </>
+      )}
       {fixable.length > 0 && (
         <div className="space-y-3">
           {fixable.map(a => <ActionCard key={a.systemPackageName} action={a} />)}

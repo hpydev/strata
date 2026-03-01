@@ -40,30 +40,64 @@ function App() {
     URL.revokeObjectURL(url)
   }, [data])
 
-  if (!data.results) {
+  const handleExportPackageExceptions = useCallback(() => {
+    const json = data.exportPackageExceptions()
+    const blob = new Blob([json], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url; a.download = 'package-exceptions.json'; a.click()
+    URL.revokeObjectURL(url)
+  }, [data])
+
+  const handleGateReportLoad = useCallback((jsonString: string) => {
+    data.loadGateReport(jsonString)
+    setActiveView('actions')
+  }, [data])
+
+  // Gate report mode: show actions view directly (no Grype/SBOM needed)
+  const isGateReportMode = data.gateReport !== null
+  const hasStandaloneData = data.results !== null
+
+  if (!hasStandaloneData && !isGateReportMode) {
     return (
       <div className="min-h-screen bg-gray-950 text-gray-100">
-        <FileDropZone onFilesLoad={data.loadData} error={data.error} />
+        <FileDropZone onFilesLoad={data.loadData} onGateReportLoad={handleGateReportLoad} error={data.error} />
       </div>
     )
   }
 
   return (
     <div className="flex min-h-screen flex-col bg-gray-950 text-gray-100">
-      <DashboardHeader stats={data.stats!} results={data.results} />
+      {hasStandaloneData && !isGateReportMode && (
+        <DashboardHeader stats={data.stats!} results={data.results!} />
+      )}
 
       <div className="flex items-center justify-between border-b border-gray-800 px-6 py-2">
-        <ViewToggle activeView={activeView} onViewChange={setActiveView} />
+        {isGateReportMode ? (
+          <div className="flex items-center gap-3">
+            <span className="text-sm font-medium text-gray-300">Gate Report</span>
+            <button onClick={() => { window.location.reload() }}
+              className="rounded bg-gray-800 px-3 py-1 text-xs text-gray-400 hover:bg-gray-700 hover:text-gray-200">
+              Load New
+            </button>
+          </div>
+        ) : (
+          <ViewToggle activeView={activeView} onViewChange={setActiveView} />
+        )}
         <div className="flex items-center gap-2">
-          <span className="text-xs text-gray-500">{filters.filtered.length} findings</span>
-          <button onClick={() => setExceptionsOpen(true)}
-            className="rounded bg-gray-800 px-3 py-1 text-xs text-gray-300 hover:bg-gray-700">
-            Exceptions ({data.exceptions.length})
-          </button>
+          {!isGateReportMode && (
+            <>
+              <span className="text-xs text-gray-500">{filters.filtered.length} findings</span>
+              <button onClick={() => setExceptionsOpen(true)}
+                className="rounded bg-gray-800 px-3 py-1 text-xs text-gray-300 hover:bg-gray-700">
+                Exceptions ({data.exceptions.length})
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {activeView === 'findings' && (
+      {!isGateReportMode && activeView === 'findings' && (
         <FilterBar severities={filters.severities} onSeveritiesChange={filters.setSeverities}
           fixFilter={filters.fixFilter} onFixFilterChange={filters.setFixFilter}
           packageTypes={filters.packageTypes} availablePackageTypes={availablePackageTypes}
@@ -73,7 +107,10 @@ function App() {
       )}
 
       <div className="flex-1">
-        {activeView === 'findings' ? (
+        {isGateReportMode ? (
+          <ActionsView actions={data.systemActions} gateReport={data.gateReport}
+            onExportPackageExceptions={handleExportPackageExceptions} />
+        ) : activeView === 'findings' ? (
           <FindingsTable matches={filters.filtered} sort={filters.sort} sortAsc={filters.sortAsc}
             onSortChange={(field) => {
               if (filters.sort === field) filters.setSortAsc(!filters.sortAsc)
@@ -85,9 +122,11 @@ function App() {
         )}
       </div>
 
-      <ExceptionsPanel isOpen={exceptionsOpen} exceptions={data.exceptions}
-        onClose={() => setExceptionsOpen(false)} onRemove={data.removeException}
-        onImport={data.importExceptions} onExport={handleExport} />
+      {!isGateReportMode && (
+        <ExceptionsPanel isOpen={exceptionsOpen} exceptions={data.exceptions}
+          onClose={() => setExceptionsOpen(false)} onRemove={data.removeException}
+          onImport={data.importExceptions} onExport={handleExport} />
+      )}
 
       {acceptRiskCve && (
         <AcceptRiskDialog cveId={acceptRiskCve}
