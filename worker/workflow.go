@@ -30,6 +30,24 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 		return PipelineResult{}, err
 	}
 
+	// Register gate-result query handler.
+	var gateResult GateResult
+	err = workflow.SetQueryHandler(ctx, "gate-result", func() (GateResult, error) {
+		return gateResult, nil
+	})
+	if err != nil {
+		return PipelineResult{}, err
+	}
+
+	// Register build-context query handler.
+	buildContext := BuildContext{}
+	err = workflow.SetQueryHandler(ctx, "build-context", func() (BuildContext, error) {
+		return buildContext, nil
+	})
+	if err != nil {
+		return PipelineResult{}, err
+	}
+
 	// Retry policy for expensive, idempotent activities.
 	standardRetry := &temporal.RetryPolicy{
 		InitialInterval:    10 * time.Second,
@@ -59,6 +77,13 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 	}
 	logger.Info("AMI built", "ami_id", buildResult.AMIID)
 
+	buildContext = BuildContext{
+		BuildID:   buildID,
+		AMIID:     buildResult.AMIID,
+		SBOMS3URI: buildResult.SBOMS3URI,
+		Bucket:    "", // derived from SBOMS3URI by CLI
+	}
+
 	// Step 2: Scan SBOM (5-10 min).
 	scanCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Minute,
@@ -79,7 +104,6 @@ func AMIPipelineWorkflow(ctx workflow.Context, osFamily string) (PipelineResult,
 		StartToCloseTimeout: 5 * time.Minute,
 		RetryPolicy:         noRetry,
 	})
-	var gateResult GateResult
 	err = workflow.ExecuteActivity(gateCtx, "EvaluateGate", EvaluateGateInput{
 		BuildID:  buildID,
 		Findings: scanResult.Findings,
