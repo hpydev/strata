@@ -80,7 +80,7 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 	if cfg.DryRun {
 		logger.Info("Dry run mode: discovering AMIs only")
 		namePattern := buildAMINamePattern(cfg.OS, cfg.Arch, cfg.Variant, cfg.K8sVersion)
-		amis, err := discoverEKSAMIs(ctx, acts.EC2Client, cfg.Region, cfg.Lookback, namePattern)
+		amis, err := discoverEKSAMIs(ctx, acts.EC2Client, cfg.Lookback, namePattern)
 		if err != nil {
 			return fmt.Errorf("discovering AMIs: %w", err)
 		}
