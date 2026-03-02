@@ -169,6 +169,10 @@ func EKSAMISBOMPipelineWorkflow(ctx workflow.Context, input PipelineInput) (Pipe
 	// Discover AMIs if none were provided explicitly.
 	amiIDs := input.AMIIDs
 	if len(amiIDs) == 0 {
+		namePattern := input.NamePattern
+		if namePattern == "" {
+			namePattern = "amazon-eks-node-*"
+		}
 		discoverCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 			StartToCloseTimeout: 2 * time.Minute,
 			RetryPolicy: &temporal.RetryPolicy{
@@ -178,7 +182,7 @@ func EKSAMISBOMPipelineWorkflow(ctx workflow.Context, input PipelineInput) (Pipe
 				MaximumAttempts:    3,
 			},
 		})
-		err := workflow.ExecuteActivity(discoverCtx, "DiscoverAMIs", input.Region, input.Lookback, input.NamePattern).Get(ctx, &amiIDs)
+		err := workflow.ExecuteActivity(discoverCtx, "DiscoverAMIs", input.Region, input.Lookback, namePattern).Get(ctx, &amiIDs)
 		if err != nil {
 			return summary, fmt.Errorf("DiscoverAMIs: %w", err)
 		}

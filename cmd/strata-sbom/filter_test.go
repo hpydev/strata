@@ -45,3 +45,26 @@ func TestBuildAMINamePattern_K8sVersionOnly(t *testing.T) {
 	got := buildAMINamePattern("", "", "", "1.35")
 	assert.Equal(t, "amazon-eks-node-*-*-*-1.35-*", got)
 }
+
+func TestValidateFilterFlags_ValidDefaults(t *testing.T) {
+	assert.NoError(t, validateFilterFlags("al2023", "x86_64", "standard"))
+}
+
+func TestValidateFilterFlags_AllEmpty(t *testing.T) {
+	assert.NoError(t, validateFilterFlags("", "", ""))
+}
+
+func TestValidateFilterFlags_InvalidOS(t *testing.T) {
+	err := validateFilterFlags("al203", "x86_64", "standard")
+	assert.ErrorContains(t, err, "invalid --os value")
+}
+
+func TestValidateFilterFlags_InvalidArch(t *testing.T) {
+	err := validateFilterFlags("al2023", "amd64", "standard")
+	assert.ErrorContains(t, err, "invalid --arch value")
+}
+
+func TestValidateFilterFlags_InvalidVariant(t *testing.T) {
+	err := validateFilterFlags("al2023", "x86_64", "gpu")
+	assert.ErrorContains(t, err, "invalid --variant value")
+}

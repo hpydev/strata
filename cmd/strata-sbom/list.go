@@ -30,6 +30,10 @@ func runListAMIs(cmd *cobra.Command, args []string) error {
 	loadEnvFile(".env")
 	cfg := configFromFlags()
 
+	if err := validateFilterFlags(cfg.OS, cfg.Arch, cfg.Variant); err != nil {
+		return err
+	}
+
 	ctx := context.Background()
 
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.Region))

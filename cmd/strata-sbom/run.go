@@ -33,6 +33,10 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 	loadEnvFile(".env")
 	cfg := configFromFlags()
 
+	if err := validateFilterFlags(cfg.OS, cfg.Arch, cfg.Variant); err != nil {
+		return err
+	}
+
 	// Configure charmbracelet/log logger.
 	logger := log.NewWithOptions(os.Stderr, log.Options{
 		ReportTimestamp: true,
