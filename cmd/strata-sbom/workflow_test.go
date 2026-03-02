@@ -18,7 +18,7 @@ func TestEKSAMISBOMPipelineWorkflow_FansOutChildren(t *testing.T) {
 	env.RegisterActivity(a)
 	env.RegisterWorkflow(AMISBOMWorkflow)
 
-	env.OnActivity("DiscoverAMIs", mock.Anything, "us-west-2", mock.Anything).
+	env.OnActivity("DiscoverAMIs", mock.Anything, "us-west-2", mock.Anything, mock.Anything).
 		Return([]string{"ami-aaa", "ami-bbb"}, nil)
 
 	env.OnWorkflow(AMISBOMWorkflow, mock.Anything, mock.Anything).Return(AMIWorkflowResult{
@@ -50,7 +50,7 @@ func TestEKSAMISBOMPipelineWorkflow_NoAMIs(t *testing.T) {
 	a := &Activities{}
 	env.RegisterActivity(a)
 
-	env.OnActivity("DiscoverAMIs", mock.Anything, mock.Anything, mock.Anything).
+	env.OnActivity("DiscoverAMIs", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return([]string{}, nil)
 
 	env.ExecuteWorkflow(EKSAMISBOMPipelineWorkflow, PipelineInput{
