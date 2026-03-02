@@ -9,21 +9,22 @@ import (
 
 // Config holds all runtime configuration for strata-sbom.
 type Config struct {
-	Region             string
-	Lookback           time.Duration
-	InstanceType       string
-	SubnetID           string
-	IAMInstanceProfile string
-	Workers            int
-	TemporalHost       string
-	S3Bucket           string
-	LogLevel           string
-	DryRun             bool
-	ResumeWorkflowID   string
-	OS                 string
-	Arch               string
-	Variant            string
-	K8sVersion         string
+	Region           string
+	Lookback         time.Duration
+	InstanceType     string
+	SubnetID         string
+	Workers          int
+	TemporalHost     string
+	S3Bucket         string
+	LogLevel         string
+	DryRun           bool
+	ResumeWorkflowID string
+	OS               string
+	Arch             string
+	Variant          string
+	K8sVersion       string
+	SSHUser          string
+	SSHCidr          string
 }
 
 // envOrDefault returns the value of the environment variable key, or fallback

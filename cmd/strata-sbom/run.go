@@ -12,7 +12,6 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/charmbracelet/log"
 	"github.com/spf13/cobra"
 	"go.temporal.io/sdk/client"
@@ -72,8 +71,8 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 
 	acts := &Activities{
 		EC2Client: ec2.NewFromConfig(awsCfg),
-		SSMClient: ssm.NewFromConfig(awsCfg),
 		S3Client:  s3.NewFromConfig(awsCfg),
+		SSHUser:   cfg.SSHUser,
 	}
 
 	// Dry run mode: discover AMIs and print, then exit.
@@ -95,9 +94,6 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 	// Validate required flags (not needed for dry run).
 	if cfg.SubnetID == "" {
 		return fmt.Errorf("--subnet-id is required")
-	}
-	if cfg.IAMInstanceProfile == "" {
-		return fmt.Errorf("--iam-instance-profile is required")
 	}
 
 	// Connect to Temporal.
@@ -134,14 +130,15 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 	} else {
 		// Start a new workflow execution.
 		input := PipelineInput{
-			Region:             cfg.Region,
-			InstanceType:       cfg.InstanceType,
-			SubnetID:           cfg.SubnetID,
-			IAMInstanceProfile: cfg.IAMInstanceProfile,
-			S3Bucket:           cfg.S3Bucket,
-			Workers:            cfg.Workers,
-			Lookback:           cfg.Lookback,
-			NamePattern:        buildAMINamePattern(cfg.OS, cfg.Arch, cfg.Variant, cfg.K8sVersion),
+			Region:       cfg.Region,
+			InstanceType: cfg.InstanceType,
+			SubnetID:     cfg.SubnetID,
+			S3Bucket:     cfg.S3Bucket,
+			Workers:      cfg.Workers,
+			Lookback:     cfg.Lookback,
+			NamePattern:  buildAMINamePattern(cfg.OS, cfg.Arch, cfg.Variant, cfg.K8sVersion),
+			SSHUser:      cfg.SSHUser,
+			SSHCidr:      cfg.SSHCidr,
 		}
 
 		logger.Info("Starting workflow",

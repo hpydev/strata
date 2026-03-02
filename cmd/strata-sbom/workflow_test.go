@@ -18,6 +18,13 @@ func TestEKSAMISBOMPipelineWorkflow_FansOutChildren(t *testing.T) {
 	env.RegisterActivity(a)
 	env.RegisterWorkflow(AMISBOMWorkflow)
 
+	env.OnActivity("SetupSSHInfra", mock.Anything, mock.Anything).
+		Return(SetupSSHInfraOutput{
+			KeyPairName:     "strata-sbom-test-run",
+			PrivateKeyPEM:   "fake-pem",
+			SecurityGroupID: "sg-test123",
+		}, nil)
+
 	env.OnActivity("DiscoverAMIs", mock.Anything, "us-west-2", mock.Anything, mock.Anything).
 		Return([]string{"ami-aaa", "ami-bbb"}, nil)
 
@@ -28,9 +35,12 @@ func TestEKSAMISBOMPipelineWorkflow_FansOutChildren(t *testing.T) {
 
 	env.OnActivity("UploadSummary", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
+	env.OnActivity("CleanupSSHInfra", mock.Anything, mock.Anything).Return(nil)
+
 	env.ExecuteWorkflow(EKSAMISBOMPipelineWorkflow, PipelineInput{
 		Region:   "us-west-2",
 		Workers:  3,
+		SubnetID: "subnet-test",
 		S3Bucket: "test-bucket",
 	})
 
@@ -50,12 +60,22 @@ func TestEKSAMISBOMPipelineWorkflow_NoAMIs(t *testing.T) {
 	a := &Activities{}
 	env.RegisterActivity(a)
 
+	env.OnActivity("SetupSSHInfra", mock.Anything, mock.Anything).
+		Return(SetupSSHInfraOutput{
+			KeyPairName:     "strata-sbom-test-run",
+			PrivateKeyPEM:   "fake-pem",
+			SecurityGroupID: "sg-test123",
+		}, nil)
+
 	env.OnActivity("DiscoverAMIs", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return([]string{}, nil)
 
+	env.OnActivity("CleanupSSHInfra", mock.Anything, mock.Anything).Return(nil)
+
 	env.ExecuteWorkflow(EKSAMISBOMPipelineWorkflow, PipelineInput{
-		Region:  "us-west-2",
-		Workers: 3,
+		Region:   "us-west-2",
+		Workers:  3,
+		SubnetID: "subnet-test",
 	})
 
 	assert.True(t, env.IsWorkflowCompleted())
@@ -66,16 +86,45 @@ func TestEKSAMISBOMPipelineWorkflow_NoAMIs(t *testing.T) {
 	assert.Equal(t, 0, summary.TotalAMIs)
 }
 
+func TestEKSAMISBOMPipelineWorkflow_SetupSSHInfraFails(t *testing.T) {
+	suite := &testsuite.WorkflowTestSuite{}
+	env := suite.NewTestWorkflowEnvironment()
+
+	a := &Activities{}
+	env.RegisterActivity(a)
+
+	env.OnActivity("SetupSSHInfra", mock.Anything, mock.Anything).
+		Return(SetupSSHInfraOutput{}, temporal.NewNonRetryableApplicationError(
+			"SetupSSHInfra: CreateKeyPair failed",
+			"CreateKeyPairFailed",
+			nil,
+		))
+
+	env.ExecuteWorkflow(EKSAMISBOMPipelineWorkflow, PipelineInput{
+		Region:   "us-west-2",
+		Workers:  3,
+		SubnetID: "subnet-test",
+	})
+
+	assert.True(t, env.IsWorkflowCompleted())
+	err := env.GetWorkflowError()
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "SetupSSHInfra")
+}
+
 // --- AMISBOMWorkflow (child workflow) tests ---
 
 func testAMIWorkflowInput() AMIWorkflowInput {
 	return AMIWorkflowInput{
-		AMIID:              "ami-test123",
-		Region:             "us-west-2",
-		InstanceType:       "m5.large",
-		SubnetID:           "subnet-abc",
-		IAMInstanceProfile: "sbom-profile",
-		S3Bucket:           "test-bucket",
+		AMIID:           "ami-test123",
+		Region:          "us-west-2",
+		InstanceType:    "m5.large",
+		SubnetID:        "subnet-abc",
+		S3Bucket:        "test-bucket",
+		KeyPairName:     "strata-sbom-test",
+		SecurityGroupID: "sg-test123",
+		PrivateKeyPEM:   "fake-pem",
+		SSHUser:         "ec2-user",
 	}
 }
 
@@ -87,7 +136,7 @@ func TestAMISBOMWorkflow_HappyPath(t *testing.T) {
 	env.RegisterActivity(a)
 
 	env.OnActivity("LaunchInstance", mock.Anything, mock.Anything).
-		Return(LaunchInstanceOutput{InstanceID: "i-abc123"}, nil)
+		Return(LaunchInstanceOutput{InstanceID: "i-abc123", PublicIP: "1.2.3.4"}, nil)
 	env.OnActivity("WaitForReady", mock.Anything, mock.Anything).
 		Return(nil)
 	env.OnActivity("GenerateSBOM", mock.Anything, mock.Anything).
@@ -140,13 +189,13 @@ func TestAMISBOMWorkflow_GenerateSBOMFails_CleansUp(t *testing.T) {
 	env.RegisterActivity(a)
 
 	env.OnActivity("LaunchInstance", mock.Anything, mock.Anything).
-		Return(LaunchInstanceOutput{InstanceID: "i-abc123"}, nil)
+		Return(LaunchInstanceOutput{InstanceID: "i-abc123", PublicIP: "1.2.3.4"}, nil)
 	env.OnActivity("WaitForReady", mock.Anything, mock.Anything).
 		Return(nil)
 	env.OnActivity("GenerateSBOM", mock.Anything, mock.Anything).
 		Return(GenerateSBOMOutput{}, temporal.NewNonRetryableApplicationError(
-			"GenerateSBOM: command failed",
-			"CommandFailed",
+			"GenerateSBOM: script execution failed",
+			"ScriptFailed",
 			nil,
 		))
 	// Deferred cleanup should call TerminateInstance.
@@ -158,5 +207,5 @@ func TestAMISBOMWorkflow_GenerateSBOMFails_CleansUp(t *testing.T) {
 	assert.True(t, env.IsWorkflowCompleted())
 	err := env.GetWorkflowError()
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "CommandFailed")
+	assert.Contains(t, err.Error(), "ScriptFailed")
 }

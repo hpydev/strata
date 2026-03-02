@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -12,8 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/ssm"
-	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 )
@@ -21,8 +21,8 @@ import (
 // Activities holds shared AWS clients for all SBOM pipeline activities.
 type Activities struct {
 	EC2Client *ec2.Client
-	SSMClient *ssm.Client
 	S3Client  *s3.Client
+	SSHUser   string
 }
 
 // sbomS3Key returns the S3 key for an AMI's SBOM.
@@ -92,16 +92,155 @@ func (a *Activities) DiscoverAMIs(ctx context.Context, region string, lookback t
 	return amiIDs, nil
 }
 
-// LaunchInstance launches a single EC2 instance for SBOM generation.
+// SetupSSHInfra creates an ephemeral EC2 key pair and security group for SSH
+// access. The key pair and security group are tagged for cleanup.
+func (a *Activities) SetupSSHInfra(ctx context.Context, input SetupSSHInfraInput) (SetupSSHInfraOutput, error) {
+	keyPairName := fmt.Sprintf("strata-sbom-%s", input.RunID)
+
+	// Create key pair.
+	kpOutput, err := a.EC2Client.CreateKeyPair(ctx, &ec2.CreateKeyPairInput{
+		KeyName: aws.String(keyPairName),
+		TagSpecifications: []ec2types.TagSpecification{
+			{
+				ResourceType: ec2types.ResourceTypeKeyPair,
+				Tags: []ec2types.Tag{
+					{Key: aws.String("eks-sbom-pipeline"), Value: aws.String("true")},
+				},
+			},
+		},
+	})
+	if err != nil {
+		return SetupSSHInfraOutput{}, fmt.Errorf("SetupSSHInfra: CreateKeyPair: %w", err)
+	}
+	privateKeyPEM := aws.ToString(kpOutput.KeyMaterial)
+
+	// Determine SSH CIDR.
+	sshCidr := input.SSHCidr
+	if sshCidr == "" {
+		ip, err := detectPublicIP()
+		if err != nil {
+			// Clean up key pair on failure.
+			_, _ = a.EC2Client.DeleteKeyPair(ctx, &ec2.DeleteKeyPairInput{
+				KeyName: aws.String(keyPairName),
+			})
+			return SetupSSHInfraOutput{}, fmt.Errorf("SetupSSHInfra: %w", err)
+		}
+		sshCidr = ip + "/32"
+	}
+
+	// Look up VPC ID from subnet.
+	subnetOutput, err := a.EC2Client.DescribeSubnets(ctx, &ec2.DescribeSubnetsInput{
+		SubnetIds: []string{input.SubnetID},
+	})
+	if err != nil {
+		_, _ = a.EC2Client.DeleteKeyPair(ctx, &ec2.DeleteKeyPairInput{
+			KeyName: aws.String(keyPairName),
+		})
+		return SetupSSHInfraOutput{}, fmt.Errorf("SetupSSHInfra: DescribeSubnets: %w", err)
+	}
+	if len(subnetOutput.Subnets) == 0 {
+		_, _ = a.EC2Client.DeleteKeyPair(ctx, &ec2.DeleteKeyPairInput{
+			KeyName: aws.String(keyPairName),
+		})
+		return SetupSSHInfraOutput{}, fmt.Errorf("SetupSSHInfra: subnet %s not found", input.SubnetID)
+	}
+	vpcID := aws.ToString(subnetOutput.Subnets[0].VpcId)
+
+	// Create security group.
+	sgName := fmt.Sprintf("strata-sbom-%s", input.RunID)
+	sgOutput, err := a.EC2Client.CreateSecurityGroup(ctx, &ec2.CreateSecurityGroupInput{
+		GroupName:   aws.String(sgName),
+		Description: aws.String("Ephemeral SSH access for strata-sbom pipeline"),
+		VpcId:       aws.String(vpcID),
+		TagSpecifications: []ec2types.TagSpecification{
+			{
+				ResourceType: ec2types.ResourceTypeSecurityGroup,
+				Tags: []ec2types.Tag{
+					{Key: aws.String("eks-sbom-pipeline"), Value: aws.String("true")},
+				},
+			},
+		},
+	})
+	if err != nil {
+		_, _ = a.EC2Client.DeleteKeyPair(ctx, &ec2.DeleteKeyPairInput{
+			KeyName: aws.String(keyPairName),
+		})
+		return SetupSSHInfraOutput{}, fmt.Errorf("SetupSSHInfra: CreateSecurityGroup: %w", err)
+	}
+	sgID := aws.ToString(sgOutput.GroupId)
+
+	// Authorize SSH ingress.
+	_, err = a.EC2Client.AuthorizeSecurityGroupIngress(ctx, &ec2.AuthorizeSecurityGroupIngressInput{
+		GroupId: aws.String(sgID),
+		IpPermissions: []ec2types.IpPermission{
+			{
+				IpProtocol: aws.String("tcp"),
+				FromPort:   aws.Int32(22),
+				ToPort:     aws.Int32(22),
+				IpRanges: []ec2types.IpRange{
+					{CidrIp: aws.String(sshCidr), Description: aws.String("strata-sbom pipeline SSH access")},
+				},
+			},
+		},
+	})
+	if err != nil {
+		_, _ = a.EC2Client.DeleteSecurityGroup(ctx, &ec2.DeleteSecurityGroupInput{
+			GroupId: aws.String(sgID),
+		})
+		_, _ = a.EC2Client.DeleteKeyPair(ctx, &ec2.DeleteKeyPairInput{
+			KeyName: aws.String(keyPairName),
+		})
+		return SetupSSHInfraOutput{}, fmt.Errorf("SetupSSHInfra: AuthorizeSecurityGroupIngress: %w", err)
+	}
+
+	return SetupSSHInfraOutput{
+		KeyPairName:     keyPairName,
+		PrivateKeyPEM:   privateKeyPEM,
+		SecurityGroupID: sgID,
+	}, nil
+}
+
+// CleanupSSHInfra deletes the ephemeral key pair and security group. Both
+// operations are idempotent — missing resources are ignored.
+func (a *Activities) CleanupSSHInfra(ctx context.Context, input CleanupSSHInfraInput) error {
+	if input.KeyPairName != "" {
+		_, err := a.EC2Client.DeleteKeyPair(ctx, &ec2.DeleteKeyPairInput{
+			KeyName: aws.String(input.KeyPairName),
+		})
+		if err != nil && !strings.Contains(err.Error(), "InvalidKeyPair.NotFound") {
+			return fmt.Errorf("CleanupSSHInfra: DeleteKeyPair: %w", err)
+		}
+	}
+
+	if input.SecurityGroupID != "" {
+		_, err := a.EC2Client.DeleteSecurityGroup(ctx, &ec2.DeleteSecurityGroupInput{
+			GroupId: aws.String(input.SecurityGroupID),
+		})
+		if err != nil && !strings.Contains(err.Error(), "InvalidGroup.NotFound") {
+			return fmt.Errorf("CleanupSSHInfra: DeleteSecurityGroup: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// LaunchInstance launches a single EC2 instance with SSH key pair and security
+// group. Uses NetworkInterfaces to guarantee a public IP. Polls until the
+// public IP is assigned.
 func (a *Activities) LaunchInstance(ctx context.Context, input LaunchInstanceInput) (LaunchInstanceOutput, error) {
 	runInput := &ec2.RunInstancesInput{
 		ImageId:      aws.String(input.AMIID),
 		InstanceType: ec2types.InstanceType(input.InstanceType),
 		MinCount:     aws.Int32(1),
 		MaxCount:     aws.Int32(1),
-		SubnetId:     aws.String(input.SubnetID),
-		IamInstanceProfile: &ec2types.IamInstanceProfileSpecification{
-			Name: aws.String(input.IAMInstanceProfile),
+		KeyName:      aws.String(input.KeyPairName),
+		NetworkInterfaces: []ec2types.InstanceNetworkInterfaceSpecification{
+			{
+				DeviceIndex:              aws.Int32(0),
+				SubnetId:                 aws.String(input.SubnetID),
+				AssociatePublicIpAddress: aws.Bool(true),
+				Groups:                   []string{input.SecurityGroupID},
+			},
 		},
 		TagSpecifications: []ec2types.TagSpecification{
 			{
@@ -125,7 +264,34 @@ func (a *Activities) LaunchInstance(ctx context.Context, input LaunchInstanceInp
 	}
 
 	instanceID := aws.ToString(result.Instances[0].InstanceId)
-	return LaunchInstanceOutput{InstanceID: instanceID}, nil
+
+	// Poll until public IP is assigned.
+	for {
+		select {
+		case <-ctx.Done():
+			return LaunchInstanceOutput{}, ctx.Err()
+		default:
+		}
+
+		descOutput, err := a.EC2Client.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
+			InstanceIds: []string{instanceID},
+		})
+		if err != nil {
+			activity.RecordHeartbeat(ctx, "waiting for public IP")
+			time.Sleep(5 * time.Second)
+			continue
+		}
+
+		if len(descOutput.Reservations) > 0 && len(descOutput.Reservations[0].Instances) > 0 {
+			publicIP := aws.ToString(descOutput.Reservations[0].Instances[0].PublicIpAddress)
+			if publicIP != "" {
+				return LaunchInstanceOutput{InstanceID: instanceID, PublicIP: publicIP}, nil
+			}
+		}
+
+		activity.RecordHeartbeat(ctx, "waiting for public IP")
+		time.Sleep(5 * time.Second)
+	}
 }
 
 // TerminateInstance terminates a single EC2 instance.
@@ -140,7 +306,7 @@ func (a *Activities) TerminateInstance(ctx context.Context, input TerminateInsta
 }
 
 // WaitForReady polls until an EC2 instance passes system and instance status
-// checks, then waits until the SSM agent reports Online. Heartbeats every 15s.
+// checks, then verifies SSH connectivity. Heartbeats every 15s.
 // Tolerates up to 3 consecutive transient API errors before failing.
 func (a *Activities) WaitForReady(ctx context.Context, input WaitForReadyInput) error {
 	const maxConsecutiveErrors = 3
@@ -184,8 +350,7 @@ phase1:
 		time.Sleep(15 * time.Second)
 	}
 
-	// Phase 2: Wait for SSM agent to report Online.
-	consecutiveErrors = 0
+	// Phase 2: Wait for SSH connectivity.
 	for {
 		select {
 		case <-ctx.Done():
@@ -193,118 +358,108 @@ phase1:
 		default:
 		}
 
-		infoOutput, err := a.SSMClient.DescribeInstanceInformation(ctx, &ssm.DescribeInstanceInformationInput{
-			Filters: []ssmtypes.InstanceInformationStringFilter{
-				{
-					Key:    aws.String("InstanceIds"),
-					Values: []string{input.InstanceID},
-				},
-			},
-		})
-		if err != nil {
-			consecutiveErrors++
-			if consecutiveErrors > maxConsecutiveErrors {
-				return fmt.Errorf("WaitForReady: DescribeInstanceInformation (after %d consecutive errors): %w", consecutiveErrors, err)
-			}
-			activity.RecordHeartbeat(ctx, "retrying after transient SSM API error")
-			time.Sleep(15 * time.Second)
-			continue
-		}
-		consecutiveErrors = 0
-
-		if len(infoOutput.InstanceInformationList) > 0 {
-			info := infoOutput.InstanceInformationList[0]
-			if info.PingStatus == ssmtypes.PingStatusOnline {
-				return nil
-			}
+		client, err := sshDial(input.PrivateKeyPEM, input.SSHUser, input.PublicIP)
+		if err == nil {
+			client.Close()
+			return nil
 		}
 
-		activity.RecordHeartbeat(ctx, "waiting for SSM agent online")
+		activity.RecordHeartbeat(ctx, "waiting for SSH connectivity")
 		time.Sleep(15 * time.Second)
 	}
 }
 
-// GenerateSBOM sends an SSM RunShellScript command to install syft, generate an
-// SBOM of the root filesystem, and upload the result to S3. It polls until the
-// command completes and verifies the S3 object exists.
+// GenerateSBOM connects to the instance via SSH, uploads and runs the SBOM
+// generation script, downloads the result, verifies the checksum, and uploads
+// the SBOM to S3.
 func (a *Activities) GenerateSBOM(ctx context.Context, input GenerateSBOMInput) (GenerateSBOMOutput, error) {
 	s3Key := sbomS3Key(input.AMIID)
 
-	// Build the shell script that runs on the instance.
-	script := fmt.Sprintf(`#!/bin/bash
-set -euo pipefail
-curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sudo sh -s -- -b /usr/local/bin
-sudo syft / -o syft-json=/tmp/sbom.json
-aws s3 cp /tmp/sbom.json s3://%s/%s --region %s
-`, input.S3Bucket, s3Key, input.Region)
+	// Connect via SSH.
+	client, err := sshDial(input.PrivateKeyPEM, input.SSHUser, input.PublicIP)
+	if err != nil {
+		return GenerateSBOMOutput{}, fmt.Errorf("GenerateSBOM: %w", err)
+	}
+	defer client.Close()
 
-	sendOutput, err := a.SSMClient.SendCommand(ctx, &ssm.SendCommandInput{
-		InstanceIds:  []string{input.InstanceID},
-		DocumentName: aws.String("AWS-RunShellScript"),
-		Parameters: map[string][]string{
-			"commands":         {script},
-			"executionTimeout": {"1200"},
-		},
+	// Upload the generate-sbom.sh script.
+	script := generateSBOMScript()
+	if err := scpUpload(client, script, "/tmp/generate-sbom.sh"); err != nil {
+		return GenerateSBOMOutput{}, fmt.Errorf("GenerateSBOM: upload script: %w", err)
+	}
+	activity.RecordHeartbeat(ctx, "script uploaded")
+
+	// Execute the script.
+	_, stderr, err := sshRun(client, "chmod +x /tmp/generate-sbom.sh && sudo /tmp/generate-sbom.sh")
+	if err != nil {
+		return GenerateSBOMOutput{}, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("GenerateSBOM: script execution failed: %s", stderr),
+			"ScriptFailed",
+			err,
+		)
+	}
+	activity.RecordHeartbeat(ctx, "script executed")
+
+	// Download the SBOM and checksum.
+	sbomData, err := scpDownload(client, "/tmp/sbom.cdx.json")
+	if err != nil {
+		return GenerateSBOMOutput{}, fmt.Errorf("GenerateSBOM: download SBOM: %w", err)
+	}
+	activity.RecordHeartbeat(ctx, "SBOM downloaded")
+
+	checksumData, err := scpDownload(client, "/tmp/sbom.cdx.json.sha256")
+	if err != nil {
+		return GenerateSBOMOutput{}, fmt.Errorf("GenerateSBOM: download checksum: %w", err)
+	}
+
+	// Verify SHA256 checksum.
+	expectedHash := strings.TrimSpace(string(checksumData))
+	actualHash := sha256Hex(sbomData)
+	if actualHash != expectedHash {
+		return GenerateSBOMOutput{}, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("GenerateSBOM: checksum mismatch: expected %s, got %s", expectedHash, actualHash),
+			"ChecksumMismatch",
+			nil,
+		)
+	}
+	activity.RecordHeartbeat(ctx, "checksum verified")
+
+	// Upload SBOM to S3.
+	_, err = a.S3Client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:      aws.String(input.S3Bucket),
+		Key:         aws.String(s3Key),
+		Body:        bytes.NewReader(sbomData),
+		ContentType: aws.String("application/json"),
 	})
 	if err != nil {
-		return GenerateSBOMOutput{}, fmt.Errorf("GenerateSBOM: SendCommand: %w", err)
+		return GenerateSBOMOutput{}, fmt.Errorf("GenerateSBOM: S3 upload: %w", err)
 	}
 
-	commandID := aws.ToString(sendOutput.Command.CommandId)
+	return GenerateSBOMOutput{S3Key: s3Key}, nil
+}
 
-	// Poll for command completion.
-	for {
-		select {
-		case <-ctx.Done():
-			return GenerateSBOMOutput{}, ctx.Err()
-		default:
-		}
+// generateSBOMScript returns the shell script that runs on the instance.
+func generateSBOMScript() []byte {
+	return []byte(`#!/bin/bash
+set -euo pipefail
 
-		invocation, err := a.SSMClient.GetCommandInvocation(ctx, &ssm.GetCommandInvocationInput{
-			CommandId:  aws.String(commandID),
-			InstanceId: aws.String(input.InstanceID),
-		})
-		if err != nil {
-			// The invocation may not be available immediately; treat as pending.
-			if !strings.Contains(err.Error(), "InvocationDoesNotExist") {
-				return GenerateSBOMOutput{}, fmt.Errorf("GenerateSBOM: GetCommandInvocation: %w", err)
-			}
-		} else {
-			switch invocation.Status {
-			case ssmtypes.CommandInvocationStatusSuccess:
-				// Verify S3 object exists.
-				_, headErr := a.S3Client.HeadObject(ctx, &s3.HeadObjectInput{
-					Bucket: aws.String(input.S3Bucket),
-					Key:    aws.String(s3Key),
-				})
-				if headErr != nil {
-					return GenerateSBOMOutput{}, fmt.Errorf("GenerateSBOM: SBOM not found in S3 after successful command: %w", headErr)
-				}
-				return GenerateSBOMOutput{S3Key: s3Key}, nil
-			case ssmtypes.CommandInvocationStatusFailed:
-				return GenerateSBOMOutput{}, temporal.NewNonRetryableApplicationError(
-					fmt.Sprintf("GenerateSBOM: command failed: %s", aws.ToString(invocation.StandardErrorContent)),
-					"CommandFailed",
-					nil,
-				)
-			case ssmtypes.CommandInvocationStatusTimedOut:
-				return GenerateSBOMOutput{}, temporal.NewNonRetryableApplicationError(
-					"GenerateSBOM: command timed out",
-					"CommandTimedOut",
-					nil,
-				)
-			case ssmtypes.CommandInvocationStatusCancelled:
-				return GenerateSBOMOutput{}, temporal.NewNonRetryableApplicationError(
-					"GenerateSBOM: command was cancelled",
-					"CommandCancelled",
-					nil,
-				)
-			}
-		}
+echo "Installing Syft..."
+curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin
 
-		activity.RecordHeartbeat(ctx, fmt.Sprintf("waiting for command %s", commandID))
-		time.Sleep(30 * time.Second)
-	}
+echo "Generating SBOM..."
+syft / -o cyclonedx-json --quiet > /tmp/sbom.cdx.json
+
+echo "Computing SHA256 checksum..."
+sha256sum /tmp/sbom.cdx.json | awk '{print $1}' > /tmp/sbom.cdx.json.sha256
+
+echo "SBOM generation complete."
+`)
+}
+
+// sha256Hex returns the lowercase hex SHA256 digest of data.
+func sha256Hex(data []byte) string {
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:])
 }
 
 // UploadSummary marshals a PipelineSummary to JSON and uploads it to S3.

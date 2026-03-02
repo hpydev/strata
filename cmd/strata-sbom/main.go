@@ -26,7 +26,6 @@ var (
 	flagLookback     time.Duration
 	flagInstanceType string
 	flagSubnetID     string
-	flagIAMProfile   string
 	flagWorkers      int
 	flagTemporalHost string
 	flagS3Bucket     string
@@ -37,6 +36,8 @@ var (
 	flagArch         string
 	flagVariant      string
 	flagK8sVersion   string
+	flagSSHUser      string
+	flagSSHCidr      string
 )
 
 func init() {
@@ -44,7 +45,6 @@ func init() {
 	rootCmd.PersistentFlags().DurationVar(&flagLookback, "lookback", 8760*time.Hour, "How far back to search for AMIs")
 	rootCmd.PersistentFlags().StringVar(&flagInstanceType, "instance-type", "t3.medium", "EC2 instance type")
 	rootCmd.PersistentFlags().StringVar(&flagSubnetID, "subnet-id", "", "Subnet ID for EC2 instances")
-	rootCmd.PersistentFlags().StringVar(&flagIAMProfile, "iam-instance-profile", "", "IAM instance profile name")
 	rootCmd.PersistentFlags().IntVar(&flagWorkers, "workers", 3, "Number of concurrent instances")
 	rootCmd.PersistentFlags().StringVar(&flagTemporalHost, "temporal-host", "localhost:7233", "Temporal server address")
 	rootCmd.PersistentFlags().StringVar(&flagS3Bucket, "s3-bucket", "", "S3 bucket for SBOMs")
@@ -55,6 +55,8 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&flagArch, "arch", "x86_64", "Architecture filter (x86_64, arm64, or empty for all)")
 	rootCmd.PersistentFlags().StringVar(&flagVariant, "variant", "standard", "AMI variant filter (standard, nvidia, neuron, or empty for all)")
 	rootCmd.PersistentFlags().StringVar(&flagK8sVersion, "k8s-version", "", "Kubernetes version filter (e.g. 1.35)")
+	rootCmd.PersistentFlags().StringVar(&flagSSHUser, "ssh-user", "ec2-user", "SSH username for instances")
+	rootCmd.PersistentFlags().StringVar(&flagSSHCidr, "ssh-cidr", "", "Override CIDR for SSH security group ingress (auto-detected if empty)")
 
 	rootCmd.AddCommand(versionCmd)
 }
@@ -65,21 +67,22 @@ func configFromFlags() Config {
 		bucket = envOrDefault("SBOM_BUCKET", "hpydev-ami-pipeline-poc-sboms")
 	}
 	return Config{
-		Region:             flagRegion,
-		Lookback:           flagLookback,
-		InstanceType:       flagInstanceType,
-		SubnetID:           flagSubnetID,
-		IAMInstanceProfile: flagIAMProfile,
-		Workers:            flagWorkers,
-		TemporalHost:       flagTemporalHost,
-		S3Bucket:           bucket,
-		LogLevel:           flagLogLevel,
-		DryRun:             flagDryRun,
-		ResumeWorkflowID:   flagResume,
-		OS:                 flagOS,
-		Arch:               flagArch,
-		Variant:            flagVariant,
-		K8sVersion:         flagK8sVersion,
+		Region:           flagRegion,
+		Lookback:         flagLookback,
+		InstanceType:     flagInstanceType,
+		SubnetID:         flagSubnetID,
+		Workers:          flagWorkers,
+		TemporalHost:     flagTemporalHost,
+		S3Bucket:         bucket,
+		LogLevel:         flagLogLevel,
+		DryRun:           flagDryRun,
+		ResumeWorkflowID: flagResume,
+		OS:               flagOS,
+		Arch:             flagArch,
+		Variant:          flagVariant,
+		K8sVersion:       flagK8sVersion,
+		SSHUser:          flagSSHUser,
+		SSHCidr:          flagSSHCidr,
 	}
 }
 
