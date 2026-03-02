@@ -20,6 +20,10 @@ type Config struct {
 	LogLevel           string
 	DryRun             bool
 	ResumeWorkflowID   string
+	OS                 string
+	Arch               string
+	Variant            string
+	K8sVersion         string
 }
 
 // envOrDefault returns the value of the environment variable key, or fallback

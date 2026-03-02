@@ -33,6 +33,10 @@ var (
 	flagLogLevel     string
 	flagDryRun       bool
 	flagResume       string
+	flagOS           string
+	flagArch         string
+	flagVariant      string
+	flagK8sVersion   string
 )
 
 func init() {
@@ -47,6 +51,10 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&flagLogLevel, "log-level", "info", "Log level: debug, info, warn, error")
 	rootCmd.PersistentFlags().BoolVar(&flagDryRun, "dry-run", false, "Discover AMIs without launching instances")
 	rootCmd.PersistentFlags().StringVar(&flagResume, "resume", "", "Resume prior workflow by ID")
+	rootCmd.PersistentFlags().StringVar(&flagOS, "os", "al2023", "OS family filter (al2023, al2, or empty for all)")
+	rootCmd.PersistentFlags().StringVar(&flagArch, "arch", "x86_64", "Architecture filter (x86_64, arm64, or empty for all)")
+	rootCmd.PersistentFlags().StringVar(&flagVariant, "variant", "standard", "AMI variant filter (standard, nvidia, neuron, or empty for all)")
+	rootCmd.PersistentFlags().StringVar(&flagK8sVersion, "k8s-version", "", "Kubernetes version filter (e.g. 1.35)")
 
 	rootCmd.AddCommand(versionCmd)
 }
@@ -68,6 +76,10 @@ func configFromFlags() Config {
 		LogLevel:           flagLogLevel,
 		DryRun:             flagDryRun,
 		ResumeWorkflowID:   flagResume,
+		OS:                 flagOS,
+		Arch:               flagArch,
+		Variant:            flagVariant,
+		K8sVersion:         flagK8sVersion,
 	}
 }
 
