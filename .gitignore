@@ -7,6 +7,9 @@ infra/trino-config/catalog/ami_lake.properties
 # Go
 /worker/worker
 
+# Task runner cache
+.task/
+
 # Build output
 /dist/
 /strata-review
