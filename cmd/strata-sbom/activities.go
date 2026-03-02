@@ -54,7 +54,7 @@ func classifyEC2Error(err error, activityName string) error {
 
 // DiscoverAMIs queries EC2 DescribeImages for EKS-optimized AMIs published by
 // AWS (owner 602401143452) within the given lookback window. Returns AMI IDs.
-func (a *Activities) DiscoverAMIs(ctx context.Context, region string, lookback time.Duration) ([]string, error) {
+func (a *Activities) DiscoverAMIs(ctx context.Context, region string, lookback time.Duration, namePattern string) ([]string, error) {
 	cutoff := time.Now().Add(-lookback)
 
 	input := &ec2.DescribeImagesInput{
@@ -62,7 +62,7 @@ func (a *Activities) DiscoverAMIs(ctx context.Context, region string, lookback t
 		Filters: []ec2types.Filter{
 			{
 				Name:   aws.String("name"),
-				Values: []string{"amazon-eks-node-*"},
+				Values: []string{namePattern},
 			},
 			{
 				Name:   aws.String("state"),

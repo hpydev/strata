@@ -18,6 +18,7 @@ type PipelineInput struct {
 	S3Bucket           string        `json:"s3_bucket"`
 	Workers            int           `json:"workers"`
 	Lookback           time.Duration `json:"lookback"`
+	NamePattern        string        `json:"name_pattern"`
 }
 
 type AMIWorkflowInput struct {

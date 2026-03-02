@@ -178,7 +178,7 @@ func EKSAMISBOMPipelineWorkflow(ctx workflow.Context, input PipelineInput) (Pipe
 				MaximumAttempts:    3,
 			},
 		})
-		err := workflow.ExecuteActivity(discoverCtx, "DiscoverAMIs", input.Region, input.Lookback).Get(ctx, &amiIDs)
+		err := workflow.ExecuteActivity(discoverCtx, "DiscoverAMIs", input.Region, input.Lookback, input.NamePattern).Get(ctx, &amiIDs)
 		if err != nil {
 			return summary, fmt.Errorf("DiscoverAMIs: %w", err)
 		}

@@ -1,5 +1,13 @@
 package main
 
+// valueOrAll returns v if non-empty, otherwise "(all)".
+func valueOrAll(v string) string {
+	if v == "" {
+		return "(all)"
+	}
+	return v
+}
+
 // buildAMINamePattern constructs an EC2 DescribeImages name filter pattern from
 // the filter flags. Empty values become wildcards. When all values are empty,
 // returns the broadest pattern "amazon-eks-node-*".

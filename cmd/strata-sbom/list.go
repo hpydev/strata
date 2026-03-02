@@ -38,7 +38,8 @@ func runListAMIs(cmd *cobra.Command, args []string) error {
 	}
 	client := ec2.NewFromConfig(awsCfg)
 
-	amis, err := discoverEKSAMIs(ctx, client, cfg.Region, cfg.Lookback)
+	namePattern := buildAMINamePattern(cfg.OS, cfg.Arch, cfg.Variant, cfg.K8sVersion)
+	amis, err := discoverEKSAMIs(ctx, client, cfg.Region, cfg.Lookback, namePattern)
 	if err != nil {
 		return fmt.Errorf("discovering AMIs: %w", err)
 	}
@@ -47,6 +48,9 @@ func runListAMIs(cmd *cobra.Command, args []string) error {
 	sort.Slice(amis, func(i, j int) bool {
 		return amis[i].CreationDate > amis[j].CreationDate
 	})
+
+	fmt.Printf("Filters: os=%s arch=%s variant=%s k8s-version=%s\n",
+		valueOrAll(cfg.OS), valueOrAll(cfg.Arch), valueOrAll(cfg.Variant), valueOrAll(cfg.K8sVersion))
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "AMI ID\tNAME\tCREATED\tARCH")
@@ -76,7 +80,7 @@ func truncate(s string, n int) string {
 
 // discoverEKSAMIs queries EC2 DescribeImages for EKS-optimized AMIs published
 // by AWS (owner 602401143452) within the given lookback window.
-func discoverEKSAMIs(ctx context.Context, client *ec2.Client, region string, lookback time.Duration) ([]AMIInfo, error) {
+func discoverEKSAMIs(ctx context.Context, client *ec2.Client, region string, lookback time.Duration, namePattern string) ([]AMIInfo, error) {
 	cutoff := time.Now().Add(-lookback)
 
 	input := &ec2.DescribeImagesInput{
@@ -84,7 +88,7 @@ func discoverEKSAMIs(ctx context.Context, client *ec2.Client, region string, loo
 		Filters: []ec2types.Filter{
 			{
 				Name:   aws.String("name"),
-				Values: []string{"amazon-eks-node-*"},
+				Values: []string{namePattern},
 			},
 			{
 				Name:   aws.String("state"),

@@ -75,7 +75,8 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 	// Dry run mode: discover AMIs and print, then exit.
 	if cfg.DryRun {
 		logger.Info("Dry run mode: discovering AMIs only")
-		amis, err := discoverEKSAMIs(ctx, acts.EC2Client, cfg.Region, cfg.Lookback)
+		namePattern := buildAMINamePattern(cfg.OS, cfg.Arch, cfg.Variant, cfg.K8sVersion)
+		amis, err := discoverEKSAMIs(ctx, acts.EC2Client, cfg.Region, cfg.Lookback, namePattern)
 		if err != nil {
 			return fmt.Errorf("discovering AMIs: %w", err)
 		}
@@ -136,6 +137,7 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 			S3Bucket:           cfg.S3Bucket,
 			Workers:            cfg.Workers,
 			Lookback:           cfg.Lookback,
+			NamePattern:        buildAMINamePattern(cfg.OS, cfg.Arch, cfg.Variant, cfg.K8sVersion),
 		}
 
 		logger.Info("Starting workflow",
